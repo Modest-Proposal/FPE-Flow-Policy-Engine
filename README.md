@@ -37,6 +37,6 @@ See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-insta
 
 ## Development Model & Transparency
 
-FPE is actively developed in a private repository using an AI-assisted ("vibe-coded") workflow directed and reviewed by a human maintainer, and synced here as clean, verified releases. Every release is gated by automated static/ACL checks, stock-kernel BPF compatibility verification (`0` externs / `0` CO-RE relocations), repeatable stock OpenWrt 25.12.6 QEMU wire-level tests, and real router hardware validation.
+FPE is actively developed in a private repository using an AI-assisted ("vibe-coded") workflow directed and reviewed by a human maintainer, and synced here as clean, verified releases. Every release is gated by automated static/ACL checks, BPF compatibility verification (`0` externs / `0` CO-RE relocations for stock builds), repeatable wire-level tests against a stock OpenWrt 25.12.6 kernel (non-BTF, no `kallsyms`, no `nf_conntrack_timestamp` in QEMU), and live router validation on a Linux/OpenWrt kernel with optional components enabled (BTF, `kallsyms`, and `nf_conntrack_timestamp`) to ensure compatibility across both tiers.
 
 Constructive bug reports (with logs/repro steps), hardware compatibility reports, and feature requests are welcome in GitHub Issues. Non-constructive criticism or drive-by complaints about development style will be closed without engagement.
