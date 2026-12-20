@@ -6,6 +6,15 @@ FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenW
 
 `fped` runs standalone on modern Linux routers and gateways (no OpenWrt required), with first-class OpenWrt 25.12.6 packaging (`fpe`) and a modern offline LuCI interface (`luci-app-fpe`).
 
+## Why FPE Exists
+
+FPE started for a simple reason: nobody else had built it. Commercial routers and appliances have shipped closed, proprietary DPI-driven traffic classification for years, while open-source Linux and OpenWrt QoS tools remained stuck with a gap between two worlds:
+
+- Modern OpenWrt QoS tools (like `qosify`, `qosmate`, and SQM) are excellent at CAKE/HFSC shaping and DSCP marking, but still rely primarily on ports, IP sets, DNS snooping, or packet-rate heuristics rather than real protocol-level DPI.
+- Older open-source DPI approaches relied on out-of-tree kernel modules (`ndpi-netfilter` / legacy `iptables` patches that break across kernel upgrades) or heavy multi-daemon and cloud-coupled stacks.
+
+FPE bridges that gap using modern Linux primitives — embedded `libnDPI`, zero-copy `TPACKET_V3` capture, direct `libmnl` conntrack, and stock-kernel-compatible TC BPF/TCX — so any modern Linux or OpenWrt router can run fast, local, application-aware flow policies alongside CAKE/SQM without kernel patches, legacy `iptables`, or closed ecosystems.
+
 ## Key Features
 
 - **Modern Linux & stock OpenWrt 25.12.6 compatible out of the box:** Works on vanilla Linux and stock non-BTF OpenWrt kernels with minimal runtime dependencies (`libbpf1`, `libc`, `libjson-c5`, `libmnl0`), using `fpe-mark.bpf.o`, standard conntrack admission, and Packet #1 early marking on LAN uploads.
