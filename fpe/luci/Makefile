@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-fpe
-PKG_VERSION:=0.1.0
-PKG_RELEASE:=74
+PKG_VERSION:=0.2.0
+PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
 
@@ -14,7 +14,7 @@ define Package/luci-app-fpe
   SUBMENU:=3. Applications
   TITLE:=Flow Policy Engine
   DEPENDS:=+luci-base +ucode +ucode-mod-fs +ucode-mod-socket +ucode-mod-uci +flock
-  EXTRA_DEPENDS:=fpe (>=0.1.0-r48)
+  EXTRA_DEPENDS:=fpe (>=0.2.0-r1)
   PKGARCH:=all
 endef
 
