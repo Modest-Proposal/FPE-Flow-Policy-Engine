@@ -1,16 +1,18 @@
 # FPE — Flow Policy Engine
 
-**Native DPI and eBPF/TCX flow-policy engine for OpenWrt — real-time DSCP marking for CAKE/SQM with stock-kernel compatibility and a modern LuCI interface.**
+**Traffic marked as it should be.**
 
-FPE classifies live network traffic using embedded `libnDPI` and Linux conntrack identity, evaluates user-defined ordered policies, and enforces DSCP markings directly in the kernel via TC BPF/TCX so CAKE/SQM can prioritize traffic accurately without brittle IP- and port-only QoS rules.
+FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenWrt**. It classifies live network traffic using embedded `libnDPI` and Linux conntrack identity, evaluates user-defined ordered policies, and applies DSCP markings directly in the kernel via TC BPF/TCX — helping your network behave as though applications responsibly marked their own traffic for CAKE/SQM without brittle IP- and port-only QoS rules.
+
+`fped` runs standalone on modern Linux routers and gateways (no OpenWrt required), with first-class OpenWrt 25.12.6 packaging (`fpe`) and a modern offline LuCI interface (`luci-app-fpe`).
 
 ## Key Features
 
-- **Stock OpenWrt 25.12.6 compatible out of the box:** Zero enhanced-only kernel or package dependencies (`libbpf1`, `libc`, `libjson-c5`, `libmnl0`). Stock non-BTF kernels run with `fpe-mark.bpf.o`, standard conntrack admission, and Packet #1 early marking on LAN uploads.
+- **Modern Linux & stock OpenWrt 25.12.6 compatible out of the box:** Works on vanilla Linux and stock non-BTF OpenWrt kernels with minimal runtime dependencies (`libbpf1`, `libc`, `libjson-c5`, `libmnl0`), using `fpe-mark.bpf.o`, standard conntrack admission, and Packet #1 early marking on LAN uploads.
 - **Enhanced kernel support (optional):** Automatically detects BTF, `kallsyms`, and `nf_conntrack_timestamp` to unlock bidirectional WAN-reply early marking (`mark_ct.bpf.o`) and timestamp-assisted conntrack admission.
-- **Zero-copy native capture & minimal footprint:** Uses native `AF_PACKET` `TPACKET_V3` ring capture and direct `libmnl` Netlink conntrack (no `libpcap`, no `libnetfilter-conntrack`, no `ndpid` sidecar).
+- **Zero-copy native capture & minimal footprint:** Uses native `AF_PACKET` `TPACKET_V3` ring capture and direct `libmnl` Netlink conntrack (no `libpcap`, no `libnetfilter-conntrack`, no external DPI daemon).
 - **Rich rule engine:** Match by application, DPI category, hostname (`dns_glob`), IPv4/IPv6 CIDR, exact or ranged ports, protocol, and device — with live conflict auditing, early-marking eligibility cues, and follow-up DSCP inheritance.
-- **Modern offline LuCI interface (`luci-app-fpe`):**
+- **Modern offline LuCI interface (`luci-app-fpe`, optional for OpenWrt):**
   - 100% offline Light/Dark UI with `Basic` and `Advanced` modes plus a `Classic` LuCI layout fallback.
   - **Live Flows** with KPI summary strip, bidirectional `↓ / ↑` transfer metrics, CAKE tin filter chips, slide-over Flow Inspector, and all 17 DPI columns / 7 presets.
   - **Rules** with direct drag-and-drop ordering, semantic CAKE/DSCP and early-marking pills, 3-step rule wizard, conflict audit, and JSON policy import/export.
@@ -19,13 +21,13 @@ FPE classifies live network traffic using embedded `libnDPI` and Linux conntrack
 
 ## Repository Layout
 
-- `fpe/src/` — `fped` daemon, compiled policy engine, `TPACKET_V3` capture, `libmnl` conntrack, and TCX/BPF loader
+- `fpe/src/` — `fped` daemon, compiled policy engine, `TPACKET_V3` capture, `libmnl` conntrack, and TCX/BPF loader (standalone Linux + OpenWrt)
 - `fpe/bpf/` — TC BPF/TCX programs (`fpe-mark.bpf.o`, `mark_ct.bpf.o`, `fpe-pair.bpf.o`)
-- `fpe/luci/` — `luci-app-fpe` web interface and `ucode` `rpcd` backend (`Apache-2.0`)
+- `fpe/luci/` — `luci-app-fpe` OpenWrt web interface and `ucode` `rpcd` backend (`Apache-2.0`)
 - `fpe/openwrt/` — OpenWrt package Makefiles, `procd` init script, UCI defaults, and SDK staging script (`stage-sdk.sh`)
 - `fpe/tests/` — Host unit tests, LuCI ACL/audit checks, OpenWrt adapter tests, stock-BPF compatibility checks, and repeatable stock OpenWrt 25.12.6 QEMU Layer 3 verification (`stock-qemu-layer3.py`)
 
-See [fpe/README.md](fpe/README.md) for detailed build, clean-install, rollback, and test instructions.
+See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-install, rollback, and test instructions.
 
 ## Licensing
 
