@@ -34,3 +34,9 @@ See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-insta
 - **FPE engine (`fpe/src/`, `fpe/bpf/`, `fpe/openwrt/`):** `GPL-2.0-or-later` (see [LICENSE](LICENSE))
 - **Embedded `libnDPI`:** `LGPL-3.0-or-later` (combined `fpe` binary distributed under `GPL-3.0-or-later`; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md))
 - **LuCI interface (`fpe/luci/`):** `Apache-2.0` (see [fpe/luci/LICENSE](fpe/luci/LICENSE))
+
+## Development Model & Transparency
+
+FPE is actively developed in a private repository using an AI-assisted ("vibe-coded") workflow directed and reviewed by a human maintainer, and synced here as clean, verified releases. Every release is gated by automated static/ACL checks, stock-kernel BPF compatibility verification (`0` externs / `0` CO-RE relocations), repeatable stock OpenWrt 25.12.6 QEMU wire-level tests, and real router hardware validation.
+
+Constructive bug reports (with logs/repro steps), hardware compatibility reports, and feature requests are welcome in GitHub Issues. Non-constructive criticism or drive-by complaints about development style will be closed without engagement.
