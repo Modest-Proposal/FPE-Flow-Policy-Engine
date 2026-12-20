@@ -1,0 +1,7 @@
+{
+  "luci-app-fpe": {
+    "description": "View FPE flows and manage its policy and services",
+    "read": {"ubus": {"luci.fpe": ["flows", "policy", "settings", "metrics", "versions", "queue_stats", "layout_defaults", "inspect_flow", "vendors", "evidence_status", "performance_status"], "luci-rpc": ["getHostHints"], "network.interface.lan": ["status"]}},
+    "write": {"ubus": {"luci.fpe": ["save_layout_default", "save_policy", "save_settings", "service", "evidence_control", "evidence_chunk", "performance_control", "performance_report"]}}
+  }
+}

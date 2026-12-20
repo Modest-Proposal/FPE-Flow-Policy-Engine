@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <linux/bpf.h>
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/pkt_cls.h>
+#include <bpf/bpf_helpers.h>
+#include "mark.h"
+
+static __always_inline const __u8 *linear_bytes(struct __sk_buff *skb, __u32 offset, __u32 len)
+{
+    const __u8 *src = (const __u8 *)(long)skb->data + offset;
+    return src + len <= (const __u8 *)(long)skb->data_end ? src : 0;
+}
+
+static __always_inline int read_packet(struct __sk_buff *skb, __u32 offset, __u8 *dst, __u32 len)
+{
+    const __u8 *src = linear_bytes(skb, offset, len);
+    if (!src)
+        return bpf_skb_load_bytes(skb, offset, dst, len);
+    __builtin_memcpy(dst, src, len);
+    return 0;
+}
+
+/* Parse in place when possible. Only the bytes needed for rewrite leave the parser. */
+static __always_inline const __u8 *ip_header(struct __sk_buff *skb, __u32 offset, __u8 *buf, __u32 len)
+{
+    const __u8 *src = linear_bytes(skb, offset, len);
+    if (src)
+        return src;
+    return bpf_skb_load_bytes(skb, offset, buf, len) ? 0 : buf;
+}
+
+static __always_inline __u16 read_be16(const __u8 *bytes)
+{
+    return ((__u16)bytes[0] << 8) | bytes[1];
+}
+
+static __always_inline __u32 read_be32(const __u8 *bytes)
+{
+    return ((__u32)bytes[0] << 24) | ((__u32)bytes[1] << 16) |
+           ((__u32)bytes[2] << 8) | bytes[3];
+}
+
+static __always_inline int cidr_match(const __u8 *net, const __u8 *ip, __u8 prefix)
+{
+    if (!prefix)
+        return 1;
+    for (int w = 0; w < 4; w++) {
+        __u32 bit = (__u32)w * 32u;
+        if (bit >= prefix)
+            break;
+        __u32 rem = prefix - bit;
+        __u32 mask = rem >= 32u ? 0xffffffffu : (0xffffffffu << (32u - rem));
+        if ((read_be32(net + w * 4) ^ read_be32(ip + w * 4)) & mask)
+            return 0;
+    }
+    return 1;
+}
+
+#ifndef FPE_EXPERIMENT_STATIC
+#include "early.h"
+#endif
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 8192);
+    __type(key, struct flow_key);
+    __type(value, struct decision);
+} decisions SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, fpe_counter_count);
+    __type(key, __u32);
+    __type(value, __u64);
+} counters SEC(".maps");
+
+#ifndef FPE_EXPERIMENT_STATIC
+struct generation {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __uint(key_size, sizeof(__u32));
+    __uint(value_size, sizeof(struct early_table));
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __array(values, struct generation);
+} early_active SEC(".maps");
+
+static __always_inline const struct decision *early_decision(
+    struct __sk_buff *skb, const struct flow_key *wire)
+{
+#ifdef FPE_MARK_CT
+    if (wire->ifindex != FPE_LAN_SCOPE && wire->ifindex != FPE_WAN_SCOPE)
+        return 0;
+#else
+    if (wire->ifindex != FPE_LAN_SCOPE)
+        return 0;
+#endif
+    __u32 zero = 0;
+    void *active = bpf_map_lookup_elem(&early_active, &zero);
+    if (!active)
+        return 0;
+    const struct early_table *table = bpf_map_lookup_elem(active, &zero);
+    if (!table || !table->count)
+        return 0;
+
+    const struct flow_key *key = wire;
+    __u8 mac[6] = {};
+#ifdef FPE_MARK_CT
+    struct flow_key original = {};
+    if (wire->ifindex == FPE_WAN_SCOPE) {
+        if (!(table->replies[wire->family == 6] & (1U << wire->protocol)))
+            return 0;
+        enum ct_lookup_result result = wire->family == 6 ?
+            lookup_original6(skb, wire, &original) : lookup_original(skb, wire, &original);
+        if (result != ct_original)
+            return 0;
+        key = &original;
+    } else
+#endif
+    if (table->devices && read_packet(skb, 6, mac, sizeof(mac))) {
+        return 0;
+    }
+    __u16 sport = read_be16(key->ports);
+    __u16 dport = read_be16(key->ports + 2);
+    for (int i = 0; i < early_limit; i++) {
+        if ((__u32)i >= table->count)
+            break;
+        const struct early_rule *r = &table->rules[i];
+        if (r->family != wire->family || (r->protocol && r->protocol != wire->protocol) ||
+            (r->local_port_min && (sport < r->local_port_min || sport > r->local_port_max)) ||
+            (r->peer_port_min && (dport < r->peer_port_min || dport > r->peer_port_max)))
+            continue;
+        if (!cidr_match(r->local, key->source, r->local_prefix) ||
+            !cidr_match(r->peer, key->destination, r->peer_prefix))
+            continue;
+        if (r->device && (wire->ifindex != FPE_LAN_SCOPE || __builtin_memcmp(mac, r->mac, 6)))
+            continue;
+        return &r->action;
+    }
+    return 0;
+}
+#endif
+
+static __always_inline void count(__u32 index)
+{
+    __u64 *value = bpf_map_lookup_elem(&counters, &index);
+
+    if (value)
+        ++*value;
+}
+
+static __always_inline int skip_ipv6_options(struct __sk_buff *skb, __u8 *protocol,
+                                             __u32 *transport, __u32 remaining)
+{
+    /* Bound work at ingress. Routing and fragment headers stay unsupported. */
+    for (int i = 0; i < 4; ++i) {
+        if (*protocol != IPPROTO_HOPOPTS && *protocol != IPPROTO_DSTOPTS)
+            break;
+        if (*protocol == IPPROTO_HOPOPTS && i != 0)
+            return -1;
+
+        __u8 options[2];
+        if (remaining < 8 ||
+            read_packet(skb, *transport, options, sizeof(options)))
+            return -1;
+        __u32 length = ((__u32)options[1] + 1) * 8;
+        if (length > remaining)
+            return -1;
+
+        *protocol = options[0];
+        *transport += length;
+        remaining -= length;
+    }
+    return remaining >= sizeof(((struct flow_key *)0)->ports) ? 0 : -1;
+}
+
+static __always_inline int parse_packet(struct __sk_buff *skb, struct flow_key *key,
+                                         __u32 *network_offset, __u8 *rewrite_bytes)
+{
+    __u8 ethernet_type[2], scratch[40];
+    __u32 offset = 14;
+    __u32 transport;
+
+    if (read_packet(skb, 12, ethernet_type, sizeof(ethernet_type)))
+        return -1;
+    __u16 type = read_be16(ethernet_type);
+    for (int i = 0; i < 2; ++i) {
+        if (type != 0x8100 && type != 0x88a8)
+            break;
+        if (read_packet(skb, offset + 2, ethernet_type, sizeof(ethernet_type)))
+            return -1;
+        type = read_be16(ethernet_type);
+        offset += 4;
+    }
+    if (type == 0x0800) {
+        const __u8 *header = ip_header(skb, offset, scratch, 20);
+        if (!header)
+            return -1;
+        __u32 header_len = (header[0] & 0x0f) * 4;
+        if ((header[0] >> 4) != 4 || header_len < 20 ||
+            read_be16(header + 2) < header_len + sizeof(key->ports) ||
+            (read_be16(header + 6) & 0x3fff))
+            return -1;
+        __builtin_memcpy(rewrite_bytes, header, 12);
+        key->family = 4;
+        key->protocol = header[9];
+        __builtin_memcpy(key->source, header + 12, 4);
+        __builtin_memcpy(key->destination, header + 16, 4);
+        transport = offset + header_len;
+    } else if (type == 0x86dd) {
+        const __u8 *header = ip_header(skb, offset, scratch, 40);
+        if (!header || (header[0] >> 4) != 6)
+            return -1;
+        __builtin_memcpy(rewrite_bytes, header, 2);
+        key->family = 6;
+        key->protocol = header[6];
+        __builtin_memcpy(key->source, header + 8, 16);
+        __builtin_memcpy(key->destination, header + 24, 16);
+        transport = offset + 40;
+        __u32 payload_length = read_be16(header + 4);
+        if (transport > skb->len || payload_length > skb->len - transport ||
+            skip_ipv6_options(skb, &key->protocol, &transport, payload_length))
+            return -1;
+    } else {
+        return -1;
+    }
+    if (key->protocol != IPPROTO_TCP && key->protocol != IPPROTO_UDP)
+        return -1;
+    *network_offset = offset;
+    return read_packet(skb, transport, key->ports, sizeof(key->ports));
+}
+
+static __always_inline long rewrite(struct __sk_buff *skb, __u32 offset,
+                                    struct flow_key *key, __u8 *header, __u8 dscp)
+{
+    if (key->family == 4) {
+        __u16 previous = read_be16(header);
+        header[1] = (dscp << 2) | (header[1] & 3);
+        __u16 replacement = read_be16(header);
+        if (previous == replacement)
+            return 1;
+
+        /* RFC 1624 incremental IPv4 checksum. Commit the header in one write. */
+        __u32 sum = (__u16)~read_be16(header + 10) +
+                    (__u16)~previous + replacement;
+        sum = (sum & 0xffff) + (sum >> 16);
+        sum = (sum & 0xffff) + (sum >> 16);
+        __u16 checksum = ~sum;
+        header[10] = checksum >> 8;
+        header[11] = checksum;
+        return bpf_skb_store_bytes(skb, offset, header, 12, BPF_F_RECOMPUTE_CSUM);
+    }
+    __u16 previous = read_be16(header);
+    header[0] = (header[0] & 0xf0) | (dscp >> 2);
+    header[1] = (header[1] & 0x3f) | (dscp << 6);
+    if (previous == read_be16(header))
+        return 1;
+    return bpf_skb_store_bytes(skb, offset, header, 2, BPF_F_RECOMPUTE_CSUM);
+}
+
+static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope)
+{
+    struct flow_key key = { .ifindex = scope };
+    __u8 header[12];
+    __u32 offset;
+
+    if (parse_packet(skb, &key, &offset, header)) {
+        count(fpe_parser_skip);
+        return TC_ACT_UNSPEC;
+    }
+
+    const struct decision *entry = bpf_map_lookup_elem(&decisions, &key);
+#ifdef FPE_EXPERIMENT_STATIC
+    if (!entry)
+        entry = static_decision(&key);
+#else
+    if (!entry)
+        entry = early_decision(skb, &key);
+#endif
+    if (!entry) {
+        count(fpe_unmatched);
+    } else if (entry->expires_ns != ~0ULL && entry->expires_ns <= bpf_ktime_get_ns()) {
+        count(fpe_expired);
+    } else if (entry->observe) {
+        count(fpe_observed);
+    } else if (entry->dscp <= 63) {
+        __u8 current = key.family == 4 ? header[1] >> 2 : (read_be16(header) >> 6) & 63;
+        if (entry->preserve & (1ULL << current)) {
+            count(fpe_preserved);
+            return TC_ACT_UNSPEC;
+        }
+        long result = rewrite(skb, offset, &key, header, entry->dscp);
+        count(result < 0 ? fpe_write_error : result ? fpe_unchanged : fpe_marked);
+    }
+    /* Continue to any later TC filter, including the existing IFB redirect. */
+    return TC_ACT_UNSPEC;
+}
+
+SEC("classifier")
+int fpe_mark(struct __sk_buff *skb)
+{
+    return mark_packet(skb, skb->ifindex);
+}
+
+SEC("classifier")
+int fpe_mark_lan(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_LAN_SCOPE);
+}
+
+SEC("classifier")
+int fpe_mark_wan(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_WAN_SCOPE);
+}
+
+char fpe_license[] SEC("license") = "GPL";

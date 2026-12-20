@@ -1,0 +1,158 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.fpe-settings-services,
+.fpe-settings-groups,
+.fpe-settings-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+	gap: .8rem 1rem;
+	align-items: start;
+}
+
+.fpe-settings-panel { --fpe-settings-border: var(--border-color-medium, #8885); }
+.fpe-settings-panel > summary { font-weight: 650; cursor: pointer; }
+.fpe-settings-panel > :is(.fpe-settings-groups, .fpe-settings-fields) { margin-top: .9rem; }
+.fpe-settings-panel > summary + .fpe-annotation { margin: .5rem 0; }
+.fpe-settings-group { min-width: 0; border-top: 1px solid var(--fpe-settings-border); padding-top: .65rem; }
+.fpe-settings-group h4 { margin: 0 0 .55rem; font-size: 1em; }
+.fpe-settings-group .fpe-settings-fields { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+.fpe-settings-field,
+.fpe-settings-check { display: block; min-width: 0; }
+.fpe-settings-field > :is(input, select) { display: block; width: 100%; margin: .25rem 0; }
+.fpe-settings-check-line { display: flex; align-items: flex-start; gap: .55rem; }
+.fpe-settings-check-line > input[type=checkbox] { flex: none; margin: .1em 0 0; }
+
+.fpe-settings-readout {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .55rem 1.8rem;
+	margin: .55rem 0;
+}
+.fpe-settings-readout dt { font-size: .9em; opacity: .85; }
+.fpe-settings-readout dd { margin: .15rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.fpe-settings-advanced { margin-top: .8rem; }
+.fpe-settings-advanced > summary { cursor: pointer; }
+.fpe-settings-advanced > .fpe-settings-fields { margin-top: .7rem; }
+.fpe-settings-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .55rem 1rem;
+	margin-top: .85rem;
+	padding-top: .65rem;
+	border-top: 1px solid var(--fpe-settings-border);
+}
+.fpe-settings-actions .fpe-tools { margin: 0; }
+.fpe-settings .fpe-marking-choices { min-width: 0; margin: 0; }
+.fpe-settings .fpe-marking-choices legend { font-size: 1em; }
+.fpe-settings .fpe-marking-choices .fpe-settings-check-line { margin-bottom: .4rem; }
+.fpe-settings .fpe-marking-choices .fpe-annotation { margin: .15rem 0; }
+
+.fpe-runtime-panel [hidden] { display: none; }
+
+.fpe-native-health-table { max-width: 100%; overflow-x: auto; }
+
+/* Modern grouped inset Settings cards (bypassed when data-fpe-layout="classic") */
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-panel {
+	--fpe-settings-border: var(--fpe-border);
+	background: var(--fpe-surface);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-md);
+	box-shadow: var(--fpe-shadow-sm);
+	padding: 1rem 1.15rem;
+	margin-bottom: 1rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-panel > summary {
+	font-size: 1rem;
+	letter-spacing: -0.01em;
+	color: var(--fpe-text);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-group {
+	border-top: 1px solid var(--fpe-border);
+	padding-top: .85rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-group h4 {
+	font-size: .82rem;
+	font-weight: 650;
+	text-transform: uppercase;
+	letter-spacing: .04em;
+	color: var(--fpe-text-muted);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-readout {
+	padding: .65rem .85rem;
+	background: var(--fpe-surface-subtle);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-sm);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-readout dt {
+	color: var(--fpe-text-muted);
+	opacity: 1;
+	font-size: .78rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-settings-readout dd {
+	color: var(--fpe-text);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-marking-choices {
+	background: var(--fpe-surface-subtle);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-sm);
+	padding: .7rem .85rem;
+}
+
+/* Settings Hero Engine Status Card (Modern Mode) */
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-card {
+	background: var(--fpe-surface);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-md);
+	box-shadow: var(--fpe-shadow-md);
+	padding: 1.1rem 1.25rem;
+	margin: .85rem 0 1.1rem;
+	display: flex;
+	flex-direction: column;
+	gap: .85rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: .75rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-title {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .55rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-title h3 {
+	margin: 0;
+	font-size: 1.08rem;
+	font-weight: 700;
+	color: var(--fpe-text);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-metrics {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+	gap: .65rem;
+	padding-top: .75rem;
+	border-top: 1px solid var(--fpe-border);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-metric {
+	padding: .55rem .75rem;
+	background: var(--fpe-surface-subtle);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-sm);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-metric-label {
+	font-size: .72rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: .04em;
+	color: var(--fpe-text-muted);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-hero-metric-val {
+	font-size: .92rem;
+	font-weight: 680;
+	color: var(--fpe-text);
+	font-variant-numeric: tabular-nums;
+	margin-top: .15rem;
+}

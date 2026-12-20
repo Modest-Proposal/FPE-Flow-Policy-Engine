@@ -1,0 +1,256 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+START=99
+STOP=10
+USE_PROCD=1
+EXTRA_COMMANDS="limits_supported wan_coverage_supported tc_interfaces_supported check_runtime native_runtime_supported native_single_supported native_parallel_supported native_evidence_supported"
+
+limits_supported() {
+    return 0
+}
+
+wan_coverage_supported() {
+    return 0
+}
+
+tc_interfaces_supported() {
+    return 0
+}
+
+native_runtime_supported() {
+    return 0
+}
+
+native_single_supported() {
+    [ -r /usr/lib/bpf/fpe-mark.bpf.o ] &&
+        /usr/sbin/fped --help 2>/dev/null | grep -q -- '--check-native '
+}
+
+native_parallel_supported() {
+    [ -r /usr/lib/bpf/fpe-pair.bpf.o ] && native_single_supported &&
+        /usr/sbin/fped --help 2>/dev/null | grep -q -- '--native-fanout-object '
+}
+
+native_evidence_supported() {
+    native_single_supported &&
+        /usr/sbin/fped --help 2>/dev/null | grep -q -- '--native-evidence-dir '
+}
+
+# Validate a proposed settings change against the saved policy and topology.
+# Overrides are in memory only, and use the same command as normal startup.
+check_runtime() {
+    local setting value diagnostic early_marking
+    load_profile
+    for setting in "$@"; do
+        value=${setting#*=}
+        case "${setting%%=*}" in
+            dpi_source) dpi_source=$value;;
+            native_capture) native_capture=$value;;
+            native_capture_side) native_capture_side=$value;;
+            native_conntrack_mode) native_conntrack_mode=$value;;
+            early_marking) early_marking=$value;;
+            native_profile) native_profile=$value;;
+            native_flow_query) native_flow_query=$value;;
+            native_evidence) native_evidence=$value;;
+            native_recent_flows) native_recent_flows=$value;;
+            native_recent_ttl) native_recent_ttl=$value;;
+            native_workers) native_workers=$value;;
+            native_ring_blocks) native_ring_blocks=$value;;
+            native_ring_retire_ms) native_ring_retire_ms=$value;;
+            native_worker_cpus) native_worker_cpus=$value;;
+            native_writer_cpus) native_writer_cpus=$value;;
+            backend) backend=$value;;
+            wan) wan=$value;;
+            zone) zone=$value;;
+            flow_limit) flow_limit=$value;;
+            mark_ttl) mark_ttl=$value;;
+            retention) retention=$value;;
+            wan_owner) wan_owner=$value;;
+            tc_upload) tc_upload=$value;;
+            tc_wan) tc_wan=$value;;
+            *) return 1;;
+        esac
+    done
+    enabled=1
+    diagnostic=$(valid_profile 2>&1) || {
+        logger -t fpe "Runtime preflight rejected the candidate${diagnostic:+: $diagnostic}"
+        return 1
+    }
+}
+
+valid_tc_interfaces() {
+    local device other master count seen=' '
+    case "$tc_upload$tc_wan" in *[!a-zA-Z0-9_.\ -]*) return 1;; esac
+    for device in $tc_upload $tc_wan; do
+        [ "${#device}" -lt 16 ] || return 1
+        case "$seen" in *" $device "*) return 1;; esac
+        seen="$seen$device "
+        master=$(readlink "/sys/class/net/$device/master" 2>/dev/null)
+        master=${master##*/}
+        [ -n "$master" ] || continue
+        for other in $tc_upload $tc_wan; do
+            [ "$other" != "$master" ] || return 1
+        done
+    done
+    set -- $tc_upload
+    count=$#
+    [ "$count" -le 8 ] || return 1
+    set -- $tc_wan
+    [ "$#" -le 8 ] || return 1
+    if [ "$#" -gt 0 ] || [ "$count" -gt 1 ]; then
+        [ "$count" -gt 0 ] && [ -z "$tc_download" ] || return 1
+    fi
+    return 0
+}
+
+load_profile() {
+    config_load fpe
+    config_get_bool enabled main enabled 0
+    config_get wan main wan
+    config_get zone main zone 0
+    config_get policy main policy
+    config_get flow_limit main flow_limit 8192
+    config_get mark_ttl main mark_ttl 300
+    config_get_bool retention main retention 1
+    config_get wan_owner main wan_owner
+    config_get backend main backend tc-bpf
+    config_get dpi_source main dpi_source native
+    config_get native_capture main native_capture
+    config_get native_capture_side main native_capture_side
+    config_get native_conntrack_mode main native_conntrack_mode
+    config_get_bool early_marking main early_marking 0
+    config_get native_profile main native_profile
+    config_get_bool native_flow_query main native_flow_query 0
+    config_get_bool native_evidence main native_evidence 0
+    config_get native_recent_flows main native_recent_flows 0
+    config_get native_recent_ttl main native_recent_ttl 300
+    config_get native_workers main native_workers 1
+    config_get native_ring_blocks main native_ring_blocks
+    config_get native_ring_retire_ms main native_ring_retire_ms
+    config_get native_worker_cpus main native_worker_cpus
+    config_get native_writer_cpus main native_writer_cpus
+    config_get tc_upload main tc_upload
+    config_get tc_download main tc_download
+    config_get tc_wan main tc_wan
+}
+
+valid_profile() {
+    [ "$enabled" = 1 ] || return 0
+    if [ "$dpi_source" != native ]; then
+        echo "FPE requires native libnDPI (dpi_source='native'); legacy '$dpi_source' mode has been retired" >&2
+        return 1
+    fi
+    if [ "$backend" != tc-bpf ]; then
+        echo "FPE requires TC BPF enforcement (backend='tc-bpf'); legacy '$backend' backend has been retired" >&2
+        return 1
+    fi
+    if [ -n "$wan_owner" ]; then
+        echo "FPE retired nftables wan_owner mark ownership; clear wan_owner in /etc/config/fpe" >&2
+        return 1
+    fi
+    [ -n "$wan" ] && [ -n "$native_capture" ] && [ -n "$policy" ] || return 1
+    case "$native_capture_side" in lan|wan) ;; *) return 1;; esac
+    case "$native_conntrack_mode" in ''|standard|timestamp) ;; *) return 1;; esac
+    case "$early_marking" in ''|0|1) ;; *) return 1;; esac
+    case "$native_workers" in 1|[2-8]) ;; *) return 1;; esac
+    case "$native_recent_flows" in ''|*[!0-9]*|????*) return 1;; esac
+    case "$native_recent_ttl" in ''|*[!0-9]*|?????*) return 1;; esac
+    [ "$native_recent_flows" -le 512 ] && [ "$native_recent_ttl" -le 3600 ] || return 1
+    valid_tc_interfaces || return 1
+    case "$tc_download" in *[!a-zA-Z0-9_.-]*) return 1;; esac
+    for device in $tc_upload; do
+        [ "$device" != "$wan" ] && [ "$device" != "$tc_download" ] || return 1
+    done
+    [ "${#tc_download}" -lt 16 ] && [ "$tc_download" != "$wan" ] &&
+        [ -r /usr/lib/bpf/fpe-mark.bpf.o ] || return 1
+    case "$zone" in ''|*[!0-9]*|??????*) return 1;; esac
+    [ "$zone" -le 65535 ] || return 1
+    case "$flow_limit" in ''|*[!0-9]*|??????*) return 1;; esac
+    case "$mark_ttl" in ''|*[!0-9]*|?????*) return 1;; esac
+    [ "$flow_limit" -ge 1 ] && [ "$flow_limit" -le 65536 ] &&
+        [ "$mark_ttl" -ge 1 ] && [ "$mark_ttl" -le 3600 ] || return 1
+
+    native_command check
+}
+
+# UCI is translated here. Both validation and procd use the foreground CLI.
+native_command() {
+    local operation="$1" device
+    set -- /usr/sbin/fped --native-capture "$native_capture" --native-capture-side "$native_capture_side" \
+        --policy "$policy" --conntrack-zone "$zone" --wan-interface "$wan" \
+        --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o --flow-limit "$flow_limit" --mark-ttl "$mark_ttl"
+    for device in $tc_upload; do
+        set -- "$@" --tc-upload-interface "$device"
+    done
+    for device in $tc_wan; do
+        set -- "$@" --tc-wan-interface "$device"
+    done
+    [ -z "$tc_download" ] || set -- "$@" --tc-download-interface "$tc_download"
+    if [ "$native_flow_query" = 1 ]; then
+        set -- "$@" --native-flow-socket /var/run/fpe-native/flows.sock
+        if [ "${native_recent_flows:-0}" -gt 0 ]; then
+            set -- "$@" --native-recent-flows "$native_recent_flows" --native-recent-ttl "$native_recent_ttl"
+        fi
+    fi
+    if [ "$native_evidence" = 1 ]; then
+        if [ "$operation" != check ]; then
+            mkdir -p /var/run/fpe-native && chmod 700 /var/run/fpe-native
+        fi
+        set -- "$@" --native-evidence-dir /var/run/fpe-native/evidence
+    fi
+    [ -z "$native_profile" ] || set -- "$@" --native-profile "$native_profile"
+    [ "$early_marking" != 1 ] || set -- "$@" --tc-early-object /usr/lib/bpf/mark_ct.bpf.o
+    [ -z "$native_conntrack_mode" ] || set -- "$@" --native-conntrack-mode "$native_conntrack_mode"
+    if [ "$native_workers" != 1 ]; then
+        set -- "$@" --native-workers "$native_workers" --native-fanout-object /usr/lib/bpf/fpe-pair.bpf.o
+        [ -z "$native_ring_blocks" ] || set -- "$@" --native-ring-blocks "$native_ring_blocks"
+        [ -z "$native_ring_retire_ms" ] || set -- "$@" --native-ring-retire-ms "$native_ring_retire_ms"
+        [ -z "$native_worker_cpus" ] || set -- "$@" --native-worker-cpus "$native_worker_cpus"
+    fi
+    [ -z "$native_writer_cpus" ] || set -- "$@" --native-writer-cpus "$native_writer_cpus"
+    if [ "$operation" = check ]; then
+        FPE_STATUS_FILE=/var/run/fpe-enforcement.json FPE_RETENTION="$retention" "$@" --check-native
+    else
+        procd_set_param command "$@"
+        procd_set_param env "FPE_RETENTION=$retention" 'FPE_STATUS_FILE=/var/run/fpe-enforcement.json' \
+            'FPE_RESTART_STATE=/var/run/fpe-native/restart.state'
+    fi
+}
+
+start_service() {
+    local enabled wan zone policy flow_limit mark_ttl retention wan_owner backend tc_upload tc_download tc_wan
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking
+    local native_recent_flows native_recent_ttl
+    local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
+    load_profile
+    [ "$enabled" = 1 ] || return 0
+    valid_profile || { logger -t fpe 'Invalid interface, zone, or DSCP policy'; return 1; }
+
+    procd_open_instance
+    native_command run
+    if [ -n "$native_profile" ]; then
+        procd_set_param file "$policy" "$native_profile"
+    elif [ -n "$policy" ]; then
+        procd_set_param file "$policy"
+    fi
+    procd_set_param respawn 3600 5 0
+    procd_set_param term_timeout 15
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+
+service_triggers() {
+    procd_add_reload_trigger fpe
+}
+
+reload_service() {
+    local enabled wan zone policy flow_limit mark_ttl retention wan_owner backend tc_upload tc_download tc_wan
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking
+    local native_recent_flows native_recent_ttl
+    local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
+    load_profile
+    valid_profile || { logger -t fpe 'Rejected invalid configuration during reload'; return 1; }
+    stop && start
+}
