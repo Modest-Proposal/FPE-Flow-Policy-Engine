@@ -1,6 +1,6 @@
 # FPE — Flow Policy Engine
 
-**Traffic marked as it should be.**
+**FPE - Traffic marked as it should be.**
 
 FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenWrt**. It classifies live network traffic using embedded `libnDPI` and Linux conntrack identity, evaluates user-defined ordered policies, and applies DSCP markings directly in the kernel via TC BPF/TCX — helping your network behave as though applications responsibly marked their own traffic for CAKE/SQM without brittle IP- and port-only QoS rules.
 
