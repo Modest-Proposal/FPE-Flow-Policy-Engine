@@ -49,12 +49,34 @@ If you run a full-featured Linux kernel — or choose to compile a custom OpenWr
 - **Timestamp-assisted connection tracking & seamless restarts (uses `nf_conntrack_timestamp`):**
   - *What it fixes:* Busy routers rapidly reuse local port numbers as old connections close and new ones open. Kernel connection birth timestamps let FPE tell a brand-new connection apart from a recently closed one so an old priority label never accidentally sticks to the wrong traffic — and when you reload or restart FPE, active connections keep their priority smoothly instead of waiting to be re-classified.
 
+## Starter Policy
+
+A ready-to-import 6-rule v2 starter policy is included at [examples/starter-policy.json](examples/starter-policy.json). It maps `libnDPI` categories and core protocols cleanly into CAKE `diffserv4` / `diffserv8` tins (**Network Control** `CS6`, **Voice & VoIP** `EF`, **Online Gaming** `CS4` excluding generic `Steam` downloads, **Video Conferencing** `AF41`, **Streaming & Media** `AF31`, and **Bulk & Background** `CS1`) while leaving unmatched traffic in **Best Effort (`CS0`)**. Import it via **LuCI → FPE → Rules → Import and replace policy** or copy it to `/etc/fpe/policy.json`.
+
+## Tested Hardware, Performance & Sizing
+
+### Development & Test Environment
+- **Primary live router:** FriendlyElec **NanoPi R6S** (Rockchip RK3588S — 4× Cortex-A55 @ 1.8 GHz + 4× Cortex-A76 @ 2.4 GHz, `aarch64_generic`) running **OpenWrt 25.12.6** (`Linux 6.12.112`) on a **27 Mbit/s** CAKE-shaped household WAN link.
+- **Stock-kernel verification:** Automated Layer 3 acceptance tests run on an unmodified official **stock OpenWrt 25.12.6 `armsr/armv8`** image in QEMU (non-BTF, no `kallsyms`, no conntrack timestamps).
+
+### Measured Baseline (NanoPi R6S)
+- **Live passive usage (27 Mbit/s CAKE-shaped household link, ~1.5–5.6 Mbps observed WAN rx):** `fped` uses **0.10–0.17% of one CPU core** and **~30.3 MiB RAM (RSS)** with 2 capture workers, zero packet drops, and zero rewrite errors.
+- **In-kernel TC BPF marking overhead (Cortex-A55 @ 1.8 GHz micro-benchmark):** **~220 ns (IPv4) / ~236 ns (IPv6)** per packet in stock mode.
+- **Untested high-rate envelope:** Sustained 500 Mbps–2.5 Gbps line-rate throughput and loaded latency have **not** yet been formally benchmarked. Reports from faster links or other OpenWrt hardware (e.g., Filogic 820/830, x86_64, IPQ, older ARM/MIPS) are welcome via GitHub Issues.
+
+### What Actually Drives CPU & RAM Usage
+FPE's CPU cost does **not** scale strictly with raw megabits per second:
+- **New connections per second (primary DPI driver):** `libnDPI` only inspects the first packets of each new flow until it is classified (or reaches its packet cap), then frees the DPI state for that flow. A single high-bandwidth stream or large download uses almost no DPI CPU once classified, whereas workloads that constantly open new connections (such as BitTorrent swarms or many active devices) drive most of the DPI, conntrack, and map-update work.
+- **Packet rate (secondary capture & CAKE driver):** Packets still traverse the `AF_PACKET` (`TPACKET_V3`) capture ring for a fast O(1) flow-table lookup (skipping `libnDPI` for already-classified flows), and CAKE shaping itself scales with packet rate and bandwidth. On multi-core routers handling high packet rates, FPE supports parallel capture workers (`native_workers`).
+- **Memory:** Plan for roughly **30–40 MiB of free RAM** for `fped` plus headroom for active flow tracking. Very low-RAM routers (e.g., 64–128 MiB total RAM) are not recommended.
+
 ## Repository Layout
 
 - `fpe/src/` — `fped` daemon, compiled policy engine, `TPACKET_V3` capture, `libmnl` conntrack, and TCX/BPF loader (standalone Linux + OpenWrt)
 - `fpe/bpf/` — TC BPF/TCX programs (`fpe-mark.bpf.o`, `mark_ct.bpf.o`, `fpe-pair.bpf.o`)
 - `fpe/luci/` — `luci-app-fpe` OpenWrt web interface and `ucode` `rpcd` backend (`Apache-2.0`)
 - `fpe/openwrt/` — OpenWrt package Makefiles, `procd` init script, UCI defaults, and SDK staging script (`stage-sdk.sh`)
+- `examples/starter-policy.json` — Ready-to-import 6-rule category-based starter policy aligned with CAKE `diffserv4` / `diffserv8`
 - `fpe/tests/` — Host unit tests, LuCI ACL/audit checks, OpenWrt adapter tests, stock-BPF compatibility checks, and repeatable stock OpenWrt 25.12.6 QEMU Layer 3 verification (`stock-qemu-layer3.py`)
 
 See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-install, rollback, and test instructions.
