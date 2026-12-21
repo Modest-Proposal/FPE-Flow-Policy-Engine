@@ -15,6 +15,16 @@ FPE started for a simple reason: nobody else had built it. Commercial routers an
 
 FPE bridges that gap using modern Linux primitives — embedded `libnDPI`, zero-copy `TPACKET_V3` capture, direct `libmnl` conntrack, and stock-kernel-compatible TC BPF/TCX — so any modern Linux or OpenWrt router can run fast, local, application-aware flow policies alongside CAKE/SQM without kernel patches, legacy `iptables`, or closed ecosystems.
 
+## How FPE Works with CAKE (In Plain English)
+
+CAKE (`diffserv4`) splits your connection into four priority lanes ("tins"): **Bulk** (background downloads/backups), **Best Effort (`CS0`)** (everyday traffic), **Video** (streaming/conferencing), and **Voice** (latency-sensitive calls/gaming). Because most apps never mark their own packets, almost all traffic normally piles into **Best Effort**.
+
+FPE works *alongside* CAKE — it doesn't replace your shaper, it labels traffic right before CAKE queues it:
+
+- **Less congestion in Best Effort:** Moving heavy background transfers (updates, cloud backups, torrents) down to **Bulk** and moving voice, video calls, or games up to **Voice** / **Video** drains saturation out of the Best Effort lane, keeping latency and jitter low for both prioritized apps and normal web browsing.
+- **No packet stalls while classifying:** Static rules (by device, IP/CIDR, or port) mark packets starting on **Packet #1**. For DPI-classified rules (where the app isn't known until the opening handshake), those first few packets simply flow normally through CAKE's **Best Effort (`CS0`)** lane — FPE never holds or delays packets while inspecting them.
+- **Stable for the entire connection (no mid-match drops):** Once FPE classifies a flow, it writes a confirmed verdict into an in-kernel BPF map tied to that connection's Linux `conntrack` entry. Every remaining packet in that connection is marked at line rate directly in the kernel without re-running DPI — so a game match, voice call, or stream keeps its classification reliably for the full lifetime of the connection until it closes (or you change your policy). Optional follow-up inheritance (`retain`) can also bridge brief reconnects on the same endpoint.
+
 ## Key Features
 
 - **Modern Linux & stock OpenWrt 25.12.6 compatible out of the box:** Works on vanilla Linux and stock non-BTF OpenWrt kernels with minimal runtime dependencies (`libbpf1`, `libc`, `libjson-c5`, `libmnl0`), using `fpe-mark.bpf.o`, standard conntrack admission, and Packet #1 early marking on LAN uploads.
