@@ -10,12 +10,14 @@ FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenW
 <table>
   <tr>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/luci-live-flows-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/images/luci-live-flows-light.png">
-        <img alt="Live Flows" src="docs/images/luci-live-flows-light.png">
-      </picture>
-      <br><sub><b>Live Flows</b> (auto Light/Dark)</sub>
+      <a href="docs/images/luci-live-flows-light.png">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/luci-live-flows-dark.png">
+          <source media="(prefers-color-scheme: light)" srcset="docs/images/luci-live-flows-light.png">
+          <img alt="Live Flows" src="docs/images/luci-live-flows-light.png">
+        </picture>
+      </a>
+      <br><sub><b>Live Flows</b> (<a href="docs/images/luci-live-flows-light.png">Light</a> · <a href="docs/images/luci-live-flows-dark.png">Dark</a>)</sub>
     </td>
     <td align="center" width="33%">
       <img alt="Rules and Early Marking" src="docs/images/luci-rules.png">
