@@ -77,26 +77,26 @@ Install `sqm-scripts` (`apk add sqm-scripts luci-app-sqm` on OpenWrt 25.12), edi
 WAN_IF="eth1"          # Your WAN interface (check with: uci get network.wan.device)
 DOWN_KBIT="90000"      # ~85-90% of your download speed in kbit/s (e.g. 90000 = 90 Mbit/s)
 UP_KBIT="25000"        # ~85-90% of your upload speed in kbit/s   (e.g. 25000 = 25 Mbit/s)
-OVERHEAD="44"          # Typical: 44 (fiber/Ethernet/DOCSIS), 34 (PPPoE), 18 (DOCSIS bare)
+OVERHEAD="44"          # Typical: 44 (fiber/Ethernet/unknown), 34 (VDSL2/PPPoE), 18 (DOCSIS)
 
-uci delete sqm.fpe_wan 2>/dev/null || true
-uci set sqm.fpe_wan=queue
-uci set sqm.fpe_wan.enabled='1'
-uci set sqm.fpe_wan.interface="$WAN_IF"
-uci set sqm.fpe_wan.download="$DOWN_KBIT"
-uci set sqm.fpe_wan.upload="$UP_KBIT"
-uci set sqm.fpe_wan.qdisc='cake'
-uci set sqm.fpe_wan.script='layer_cake.qos'
-uci set sqm.fpe_wan.qdisc_advanced='1'
-uci set sqm.fpe_wan.squash_dscp='0'
-uci set sqm.fpe_wan.squash_ingress='0'
-uci set sqm.fpe_wan.ingress_ecn='ECN'
-uci set sqm.fpe_wan.egress_ecn='NOECN'
-uci set sqm.fpe_wan.qdisc_really_really_advanced='1'
-uci set sqm.fpe_wan.iqdisc_opts='nat dual-dsthost diffserv4'
-uci set sqm.fpe_wan.eqdisc_opts='nat dual-srchost diffserv4'
-uci set sqm.fpe_wan.linklayer='ethernet'
-uci set sqm.fpe_wan.overhead="$OVERHEAD"
+uci -q get sqm.@queue[0] >/dev/null || uci add sqm queue >/dev/null
+uci set sqm.@queue[0].enabled='1'
+uci set sqm.@queue[0].interface="$WAN_IF"
+uci set sqm.@queue[0].download="$DOWN_KBIT"
+uci set sqm.@queue[0].upload="$UP_KBIT"
+uci set sqm.@queue[0].qdisc='cake'
+uci set sqm.@queue[0].script='layer_cake.qos'
+uci set sqm.@queue[0].qdisc_advanced='1'
+uci set sqm.@queue[0].squash_dscp='0'
+uci set sqm.@queue[0].squash_ingress='0'
+uci set sqm.@queue[0].ingress_ecn='ECN'
+uci set sqm.@queue[0].egress_ecn='NOECN'
+uci set sqm.@queue[0].qdisc_really_really_advanced='1'
+uci set sqm.@queue[0].iqdisc_opts='nat dual-dsthost ingress diffserv4'
+uci set sqm.@queue[0].eqdisc_opts='nat dual-srchost diffserv4'
+uci set sqm.@queue[0].linklayer='ethernet'
+uci set sqm.@queue[0].linklayer_adaptation_mechanism='cake'
+uci set sqm.@queue[0].overhead="$OVERHEAD"
 uci commit sqm
 /etc/init.d/sqm enable
 /etc/init.d/sqm restart
@@ -117,10 +117,10 @@ uci commit sqm
      - **Squash DSCP on inbound packets (ingress):** `DO NOT squash`
      - **Ignore DSCP on ingress:** `Allow`
    - Check **Show and Use Dangerous Configuration** and set:
-     - **Advanced option string to pass to the ingress queueing disciplines:** `nat dual-dsthost diffserv4`
+     - **Advanced option string to pass to the ingress queueing disciplines:** `nat dual-dsthost ingress diffserv4`
      - **Advanced option string to pass to the egress queueing disciplines:** `nat dual-srchost diffserv4`
 4. **Link Layer Adaptation tab:**
-   - Choose **Ethernet with overhead** and enter your per-packet overhead (typically `44` for fiber/Ethernet/cable or `34` for PPPoE).
+   - Choose **Ethernet with overhead**, set **Linklayer adaptation mechanism** to `cake`, and enter your per-packet overhead (typically `44` for fiber/Ethernet/unknown, `34` for VDSL2/PPPoE, or `18` for DOCSIS).
 5. Click **Save & Apply**, then open **Services → Flow Policy Engine → Queues** to verify your CAKE tins (**Bulk**, **Best Effort**, **Video**, **Voice**) are active and counting traffic.
 
 ## Tested Hardware, Performance & Sizing
