@@ -6,6 +6,29 @@ FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenW
 
 `fped` runs standalone on modern Linux routers and gateways (no OpenWrt required), with first-class OpenWrt 25.12.6 packaging (`fpe`) and a modern offline LuCI interface (`luci-app-fpe`).
 
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/luci-live-flows-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/luci-live-flows-light.png">
+        <img alt="Live Flows" src="docs/images/luci-live-flows-light.png">
+      </picture>
+      <br><sub><b>Live Flows</b> (auto Light/Dark)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img alt="Rules and Early Marking" src="docs/images/luci-rules.png">
+      <br><sub><b>Rules &amp; Early Marking</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img alt="CAKE Queue Statistics" src="docs/images/luci-queues.png">
+      <br><sub><b>CAKE Queue Statistics</b></sub>
+    </td>
+  </tr>
+</table>
+<p align="center"><sub><i>Click any preview to view full-size · illustrative <code>luci-app-fpe</code> v0.2.0 mockups with synthetic data</i></sub></p>
+
 ## Why FPE Exists
 
 FPE started for a simple reason: nobody else had built it. Commercial routers and appliances have shipped closed, proprietary DPI-driven traffic classification for years, while open-source Linux and OpenWrt QoS tools remained stuck with a gap between two worlds:
