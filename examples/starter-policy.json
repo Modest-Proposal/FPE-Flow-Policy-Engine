@@ -1,0 +1,73 @@
+{
+  "version": 2,
+  "rules": [
+    {
+      "name": "Network Control",
+      "priority": 10,
+      "dscp": 48,
+      "match": "any",
+      "when": [
+        { "path": "/detected_protocol_name", "op": "ieq", "value": "DNS" },
+        { "path": "/detected_protocol_name", "op": "ieq", "value": "DoH_DoT" },
+        { "path": "/detected_protocol_name", "op": "ieq", "value": "NTP" },
+        { "path": "/detected_protocol_name", "op": "ieq", "value": "DHCP" },
+        { "path": "/detected_protocol_name", "op": "ieq", "value": "DHCPV6" }
+      ]
+    },
+    {
+      "name": "Voice & VoIP",
+      "priority": 20,
+      "dscp": 46,
+      "match": "any",
+      "when": [
+        { "path": "/category", "op": "ieq", "value": "VoIP" }
+      ]
+    },
+    {
+      "name": "Online Gaming",
+      "priority": 30,
+      "dscp": 32,
+      "match": "all",
+      "when": [
+        { "path": "/category", "op": "ieq", "value": "Game" },
+        { "path": "/app_name", "op": "ieq", "value": "Steam", "negate": true }
+      ]
+    },
+    {
+      "name": "Video Conferencing",
+      "priority": 40,
+      "dscp": 34,
+      "match": "any",
+      "when": [
+        { "path": "/app_name", "op": "ieq", "value": "Zoom" },
+        { "path": "/app_name", "op": "ieq", "value": "Teams" },
+        { "path": "/app_name", "op": "ieq", "value": "GoogleMeet" },
+        { "path": "/app_name", "op": "ieq", "value": "Webex" }
+      ]
+    },
+    {
+      "name": "Streaming & Media",
+      "priority": 50,
+      "dscp": 26,
+      "match": "any",
+      "when": [
+        { "path": "/category", "op": "ieq", "value": "Video" },
+        { "path": "/category", "op": "ieq", "value": "Streaming" },
+        { "path": "/category", "op": "ieq", "value": "Media" },
+        { "path": "/category", "op": "ieq", "value": "Music" }
+      ]
+    },
+    {
+      "name": "Bulk & Background",
+      "priority": 60,
+      "dscp": 8,
+      "match": "any",
+      "when": [
+        { "path": "/category", "op": "ieq", "value": "Download" },
+        { "path": "/category", "op": "ieq", "value": "FileSharing" },
+        { "path": "/category", "op": "ieq", "value": "DataTransfer" },
+        { "path": "/category", "op": "ieq", "value": "SoftwareUpdate" }
+      ]
+    }
+  ]
+}
