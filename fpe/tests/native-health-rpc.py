@@ -7,7 +7,7 @@ import sys
 import time
 
 root = Path(sys.argv[1]).resolve()
-status = root / "var/run/fpe-enforcement.json"
+status = root / "var/run/fpe-native/enforcement.json"
 assert root != Path("/") and not status.exists()
 status.parent.mkdir(parents=True, exist_ok=True)
 command = ["chroot", str(root), "/usr/bin/ucode", "/usr/libexec/fpe-rpc.uc", "call", "metrics"]

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "enforce.h"
+#include "native_runtime.h"
 #include "tc_backend.h"
 
 #include <arpa/inet.h>
@@ -279,7 +280,7 @@ int enforcer_restore_tc(struct enforcer *e, struct conntrack *tracker,
     if (fd < 0)
         return errno == ENOENT ? 0 : -1;
     struct stat info;
-    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_uid != geteuid() ||
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || !native_runtime_owner(info.st_uid) ||
         info.st_nlink != 1 || (info.st_mode & 077) || unlink(path)) {
         close(fd);
         return -1;

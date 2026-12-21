@@ -201,7 +201,8 @@ static struct json_object *read_json_safe(int dirfd, const char *name)
     if (fd < 0)
         return NULL;
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+        (st.st_uid != geteuid() && (st.st_uid != 0 || strcmp(name, "request.json"))) ||
         (st.st_mode & 0022) != 0 || st.st_nlink != 1 || st.st_size < 0 ||
         st.st_size > evidence_max_json_bytes) {
         close(fd);
@@ -1589,10 +1590,32 @@ static int open_evidence_directory(const char *directory, bool prepare)
 
     struct stat st;
     if (fstat(dirfd, &st) != 0 || !S_ISDIR(st.st_mode) ||
-        st.st_uid != geteuid() || (st.st_mode & 0777) != 0700) {
+        !native_runtime_owner(st.st_uid) || (st.st_mode & 0777) != 0700) {
         close(dirfd);
         errno = EPERM;
         return -1;
+    }
+    if (prepare && native_runtime_switching() && st.st_uid == 0) {
+        /* Migrate only known, private legacy files in a root-owned directory. */
+        const char *names[] = { "status.json", "events.jsonl", "request.json" };
+        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+            int fd = openat(dirfd, names[i], O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0 && errno == ENOENT)
+                continue;
+            struct stat file;
+            bool safe = fd >= 0 && !fstat(fd, &file) && S_ISREG(file.st_mode) &&
+                file.st_nlink == 1 && !file.st_uid && !(file.st_mode & 022) && !native_runtime_chown(fd);
+            if (fd >= 0)
+                close(fd);
+            if (!safe) {
+                close(dirfd);
+                return -1;
+            }
+        }
+        if (native_runtime_chown(dirfd)) {
+            close(dirfd);
+            return -1;
+        }
     }
     return dirfd;
 }
@@ -1612,7 +1635,7 @@ int native_evidence_check(const char *directory)
     return 0;
 }
 
-struct native_evidence *native_evidence_open(const char *directory)
+struct native_evidence *native_evidence_prepare(const char *directory)
 {
     int dirfd = open_evidence_directory(directory, true);
     if (dirfd < 0) {
@@ -1666,19 +1689,32 @@ struct native_evidence *native_evidence_open(const char *directory)
         atomic_init(&ev->contended[i].count, 0);
     }
 
-    mark_stale_recording_interrupted(dirfd);
+    return &ev->pub;
+}
 
-    if (pthread_create(&ev->thread, NULL, evidence_thread_main, ev) != 0) {
-        pthread_mutex_destroy(&ev->lock);
-        close(shut);
-        close(wake);
-        close(ifd);
-        close(dirfd);
-        free(ev);
-        return NULL;
+int native_evidence_start(struct native_evidence *evidence)
+{
+    if (!evidence)
+        return 0;
+    struct evidence_impl *ev = (struct evidence_impl *)evidence;
+    mark_stale_recording_interrupted(ev->dirfd);
+    int rc = pthread_create(&ev->thread, NULL, evidence_thread_main, ev);
+    if (rc) {
+        errno = rc;
+        return -1;
     }
     ev->thread_started = true;
-    return &ev->pub;
+    return 0;
+}
+
+struct native_evidence *native_evidence_open(const char *directory)
+{
+    struct native_evidence *ev = native_evidence_prepare(directory);
+    if (native_evidence_start(ev)) {
+        native_evidence_close(ev);
+        return NULL;
+    }
+    return ev;
 }
 
 void native_evidence_close(struct native_evidence *evidence)

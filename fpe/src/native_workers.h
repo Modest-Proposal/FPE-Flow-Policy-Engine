@@ -16,8 +16,10 @@ enum {
 };
 
 struct native_worker_callbacks {
+    int (*before_threads)(void);
     native_dpi_admit admit;
     native_dpi_notify notify;
+    const struct early_table *early_table;
     bool retain_mac, standard_conntrack, header_rules;
     /* Optional observation. The frame is only valid during the callback. */
     void (*frame)(void *, const uint8_t *, size_t, uint16_t vlan, int inspected);

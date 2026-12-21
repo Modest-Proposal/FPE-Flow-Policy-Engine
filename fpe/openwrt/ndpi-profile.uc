@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 
 const librarySource = 'https://github.com/ntop/nDPI/blob/c8443f9747efa204fe8673f1fae99f462267d1f5/src/lib/ndpi_config.c';
-const measured = '';
+const measured = 'https://github.com/Modest-Proposal/FPE-nDPI/issues/83#issuecomment-7505468840';
 
 const diagnostic = [
     ['ndpi', 'flow_risk.all.info', 'Risk explanations', 'Controls explanatory strings and their allocations. Risk flags remain enabled. Per-risk overrides need native configuration.'],

@@ -23,6 +23,8 @@ struct native_evidence {
 };
 
 int native_evidence_check(const char *directory);
+struct native_evidence *native_evidence_prepare(const char *directory);
+int native_evidence_start(struct native_evidence *evidence);
 struct native_evidence *native_evidence_open(const char *directory);
 void native_evidence_close(struct native_evidence *evidence);
 

@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include "native_dpi.h"
+#include "../bpf/early.h"
 #include <arpa/inet.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -53,8 +54,7 @@ struct flow {
     struct native_flow_decision decision;
     uint8_t ethernet[2 * native_mac_bytes]; /* Keep both addresses until the first bind. */
     bool ethernet_present;
-    bool pending, pending_decision, stale, retiring, admission_unavailable;
-    enum native_dpi_kind pending_kind;
+    bool pending, stale, retiring, fresh;
     uint64_t captured_usec, next_probe;
     struct flow *hash_next, *previous, *next;
     struct flow *query_previous, *query_next;
@@ -80,6 +80,14 @@ struct recent_flow {
     enum native_retire_reason retire_reason;
 };
 
+/* Only unconfirmed tuples use these preallocated slots. Never retain a
+ * pointer into a released capture block or charge a slot to flow_limit. */
+struct waiting {
+    struct flow flow;
+    struct waiting *next;
+    uint8_t data[UINT16_MAX];
+};
+
 struct reader {
     struct ndpi_detection_module_struct *dpi;
     uint64_t clock, scan;
@@ -89,6 +97,7 @@ struct reader {
 enum live_queue { live_udp, live_tcp, live_closed, live_pending, live_queue_count };
 enum {
     pending_probe_budget = 8,
+    miss_window_us = 20000, miss_budget = 8,
     /* Give the capture ring one full packet timeout to expose another candidate. */
     pending_first_probe_us = native_dpi_birth_window_us + native_dpi_pending_poll_ms * 1000,
     pending_lifetime_us = 400000
@@ -111,9 +120,20 @@ struct native_dpi {
     native_dpi_admit admit;
     struct flow **index;
     struct expiry_queue queues[live_queue_count];
-    unsigned buckets, active, limit, pending_limit;
+    unsigned buckets, active, limit;
+    struct waiting *waiting, *available;
+    uint64_t miss_window;
+    unsigned misses;
+    struct cooldown {
+        struct endpoint src, dst;
+        int family;
+        uint16_t vlan;
+        uint8_t protocol;
+        uint64_t until;
+    } cooldown[256];
     unsigned long capacity_skips;
     struct native_dpi_intake intake;
+    const struct early_table *early_table;
     bool queries_enabled, retain_mac, standard_conntrack, header_rules;
     /* Creation order is independent of both hash chains and expiry order. */
     uint64_t query_id, query_high_water;
@@ -154,7 +174,7 @@ static bool parse_packet(const uint8_t *data, size_t size, uint16_t vlan, struct
     size_t offset = 14;
     uint16_t type = be16(data + 12);
     p->vlan = vlan;
-    while (type == 0x8100 || type == 0x88a8) {
+    for (unsigned depth = 0; depth < 2 && (type == 0x8100 || type == 0x88a8); depth++) {
         if (size - offset < 4)
             return false;
         p->vlan = be16(data + offset) & 0xfff;
@@ -348,8 +368,13 @@ static void free_live(struct native_dpi *engine, struct flow **entry) {
         else
             engine->query_tail = flow->query_previous;
     }
-    if (flow->pending)
+    if (flow->pending) {
         engine->intake.pending--;
+        struct waiting *slot = (struct waiting *)flow;
+        slot->next = engine->available;
+        engine->available = slot;
+        return;
+    }
     if (flow->dpi)
         ndpi_free_flow(flow->dpi);
     free(flow);
@@ -446,7 +471,6 @@ static enum native_identity_state flow_identity_state_of(const struct flow *flow
 {
     return flow->binding.bound ? native_identity_confirmed :
            flow->pending ? native_identity_pending :
-           flow->admission_unavailable ? native_identity_unavailable :
            native_identity_unattempted;
 }
 
@@ -567,23 +591,6 @@ static void finish_binding(struct flow *f)
     f->ethernet_present = f->binding.lan_device;
 }
 
-static enum native_dpi_admission classify_connection(struct native_dpi *engine, struct flow *f)
-{
-    const struct flow_tuple tuple = packet_tuple(&f->identity);
-    enum native_dpi_admission result = engine->admit(engine->context, &tuple, f->first, NULL, &f->binding);
-    if (result == dpi_bind && !f->binding.bound)
-        finish_binding(f);
-    return result;
-}
-
-static void defer_decision(struct flow *f,
-                           enum native_dpi_kind kind, const struct label *label)
-{
-    f->emitted = *label;
-    f->pending_kind = kind;
-    f->pending_decision = true;
-}
-
 static void emit(struct native_dpi *engine, const struct reader *r, struct flow *f,
                  enum native_dpi_kind kind, const struct label *label) {
     if (engine->failed || f->stale)
@@ -602,48 +609,16 @@ static void emit(struct native_dpi *engine, const struct reader *r, struct flow 
             notify_lifecycle_gen(engine, r, f, kind, label, native_retire_none, ev_gen);
         return;
     }
-    if (engine->standard_conntrack && evaluates) {
-        if (f->retiring && !f->binding.bound) {
-            if (ev_gen)
-                notify_lifecycle_gen(engine, r, f, kind, label, native_retire_none, ev_gen);
-            return;
-        }
-        switch (classify_connection(engine, f)) {
-        case dpi_error:
-            engine->failed = true;
-            return;
-        case dpi_reject:
+    /* Admission already validated this identity on the first inspection.
+     * Recheck later verdicts, even on kernels without birth timestamps. */
+    if (engine->standard_conntrack && evaluates && !f->fresh) {
+        struct flow_tuple tuple = packet_tuple(&f->identity);
+        enum native_dpi_admission result = engine->admit(engine->context, &tuple, f->first, NULL, &f->binding);
+        if (result != dpi_bind) {
+            engine->failed = result == dpi_error;
             f->stale = true;
-            if (!f->binding.bound)
-                f->admission_unavailable = true;
-            if (ev_gen)
-                notify_lifecycle_gen(engine, r, f, kind, label, native_retire_none, ev_gen);
             return;
-        case dpi_wait:
-            /* One quiet retry can bridge confirmation without retaining frame data. */
-            if (!f->retiring && !f->ended && engine->intake.pending < engine->pending_limit) {
-                unlink_live(engine, f);
-                f->pending = true;
-                f->next_probe = f->last + pending_first_probe_us;
-                engine->intake.pending++;
-                engine->intake.retained++;
-                append_live(engine, f);
-                defer_decision(f, kind, label);
-            } else if (!f->binding.bound) {
-                f->admission_unavailable = true;
-            }
-            if (ev_gen)
-                notify_lifecycle_gen(engine, r, f, kind, label, native_retire_none, ev_gen);
-            return;
-        case dpi_bind:
-            break;
         }
-    } else if (f->pending) {
-        if (evaluates)
-            defer_decision(f, kind, label);
-        if (ev_gen)
-            notify_lifecycle_gen(engine, r, f, kind, label, native_retire_none, ev_gen);
-        return;
     }
     deliver(engine, r, f, kind, label, ev_gen);
 }
@@ -892,7 +867,17 @@ struct native_dpi *native_dpi_open_live_shared(unsigned limit, const struct nati
     engine->admit = admit;
     engine->buckets = buckets;
     engine->limit = limit;
-    engine->pending_limit = pending_limit;
+    if (pending_limit) {
+        engine->waiting = calloc(pending_limit, sizeof(*engine->waiting));
+        if (!engine->waiting) {
+            native_dpi_close(engine);
+            return NULL;
+        }
+        for (unsigned i = 0; i < pending_limit; ++i) {
+            engine->waiting[i].next = engine->available;
+            engine->available = &engine->waiting[i];
+        }
+    }
     return engine;
 }
 
@@ -919,26 +904,134 @@ static enum native_dpi_admission bind_pending(struct native_dpi *engine, struct 
     struct flow_tuple tuple = packet_tuple(&flow->identity);
     const struct native_dpi_pending pending = {
         .captured_usec = flow->captured_usec, .next_packet_usec = next_packet_usec,
-        .ip_bytes = flow->identity.length,
+        .ip_bytes = flow->identity.family == 4 ? be16(flow->identity.l3 + 2) : 40U + be16(flow->identity.l3 + 4),
     };
     return engine->admit(engine->context, &tuple, pending.captured_usec, &pending, &flow->binding);
 }
 
-static void publish_pending(struct native_dpi *engine, struct reader *reader, struct flow *flow,
-                            uint64_t monotonic) {
-    unlink_live(engine, flow);
-    flow->last = monotonic;
+static bool cidr_match_bytes(const uint8_t *rule_ip, const uint8_t *pkt_ip, uint8_t prefix)
+{
+    if (!prefix)
+        return true;
+    unsigned full = prefix / 8u;
+    if (full && memcmp(rule_ip, pkt_ip, full) != 0)
+        return false;
+    unsigned rem = prefix % 8u;
+    if (rem) {
+        uint8_t mask = (uint8_t)(0xffu << (8u - rem));
+        if ((rule_ip[full] & mask) != (pkt_ip[full] & mask))
+            return false;
+    }
+    return true;
+}
+
+static bool early_bypass_matches(const struct native_dpi *engine, const struct flow *flow)
+{
+    const struct early_table *table = engine->early_table;
+    if (!table || !table->count)
+        return false;
+    const struct flow_tuple *t = &flow->binding.policy_tuple;
+    const uint8_t family = t->family == AF_INET ? 4 : (t->family == AF_INET6 ? 6 : 0);
+    if (!family)
+        return false;
+    for (uint32_t i = 0; i < table->count && i < early_limit; ++i) {
+        const struct early_rule *r = &table->rules[i];
+        if (r->family != family)
+            continue;
+        if (r->protocol && r->protocol != t->protocol)
+            continue;
+        if (r->local_port_min && (t->src_port < r->local_port_min || t->src_port > r->local_port_max))
+            continue;
+        if (r->peer_port_min && (t->dst_port < r->peer_port_min || t->dst_port > r->peer_port_max))
+            continue;
+        if (!cidr_match_bytes(r->local, t->src, r->local_prefix) ||
+            !cidr_match_bytes(r->peer, t->dst, r->peer_prefix))
+            continue;
+        if (r->device && (!flow->ethernet_present || !flow->binding.lan_device ||
+                          memcmp(flow->ethernet, r->mac, native_mac_bytes) != 0))
+            continue;
+        return true;
+    }
+    return false;
+}
+
+static void emit_early_bypass(struct native_dpi *engine, const struct reader *r, struct flow *f)
+{
+    if (engine->failed || f->stale)
+        return;
+    const uint64_t ev_gen = lifecycle_active_gen(engine);
+    if (engine->queries_enabled || ev_gen)
+        f->label_kind = (unsigned)dpi_unknown + 1;
+    f->confirmed = true;
+    f->reported = true;
+    if (engine->admit)
+        deliver(engine, r, f, dpi_unknown, NULL, ev_gen);
+}
+
+static bool start_inspection(const struct native_dpi *engine, struct flow *flow, bool *bypassed)
+{
+    flow->fresh = true;
+    finish_binding(flow);
+    if (early_bypass_matches(engine, flow)) {
+        flow->dpi = NULL;
+        *bypassed = true;
+        return true;
+    }
+    flow->dpi = ndpi_flow_malloc(sizeof(*flow->dpi));
+    if (!flow->dpi)
+        return false;
+    memset(flow->dpi, 0, sizeof(*flow->dpi));
+    *bypassed = false;
+    return true;
+}
+
+/* Move a confirmed candidate out of the fixed pool before inspecting its
+ * first frame. Keep the browser cursor and flow identifier stable. */
+static int publish_pending(struct native_dpi *engine, struct flow **entry, uint64_t now)
+{
+    struct flow *old = *entry;
+    struct flow *flow = malloc(sizeof(*flow));
+    if (!flow)
+        return -1;
+    *flow = *old;
+    bool bypassed = false;
+    if (!start_inspection(engine, flow, &bypassed)) {
+        free(flow);
+        return -1;
+    }
+    unlink_live(engine, old);
+    *entry = flow;
+    if (engine->queries_enabled) {
+        if (engine->query_cursor == old)
+            engine->query_cursor = flow;
+        if (flow->query_previous)
+            flow->query_previous->query_next = flow;
+        else
+            engine->query_head = flow;
+        if (flow->query_next)
+            flow->query_next->query_previous = flow;
+        else
+            engine->query_tail = flow;
+    }
+    flow->last = now;
     flow->pending = false;
-    if (!flow->binding.bound)
-        finish_binding(flow);
     engine->intake.pending--;
+    engine->active++;
     append_live(engine, flow);
-    if (flow->pending_decision)
-        deliver(engine, reader, flow, flow->pending_kind, &flow->emitted, lifecycle_active_gen(engine));
+    if (bypassed)
+        emit_early_bypass(engine, &engine->readers[0], flow);
+    else
+        inspect(engine, &engine->readers[0], flow, &flow->identity);
+    flow->identity.l3 = NULL;
+    flow->fresh = false;
+    struct waiting *slot = (struct waiting *)old;
+    slot->next = engine->available;
+    engine->available = slot;
     if (flow->stale)
         engine->intake.rejected++;
     else
         engine->intake.committed++;
+    return engine->failed ? -1 : 0;
 }
 
 int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t length,
@@ -953,19 +1046,23 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
     if (time > reader->clock)
         reader->clock = time;
     unsigned direction = 0;
+    bool bypassed = false;
     struct flow **entry = lookup_live(engine, &packet, &direction);
     struct flow *flow = *entry;
-    if (flow && flow->pending) {
-        /* A later packet could belong to a replacement. Standard mode
-         * retires the deferred decision. Timestamp mode can corroborate it. */
+    bool retry = flow && flow->pending;
+    if (retry) {
+        /* Timestamp evidence can bind the saved frame before a later one.
+         * Standard mode must never replay it onto a possible replacement. */
         enum native_dpi_admission result = dpi_reject;
         if (!engine->standard_conntrack && monotonic - flow->last < pending_lifetime_us &&
             time > flow->captured_usec)
             result = bind_pending(engine, flow, time);
         if (result == dpi_error)
             return -1;
-        if (result == dpi_bind) {
-            publish_pending(engine, reader, flow, monotonic);
+        if (result == dpi_bind && engine->active < engine->limit) {
+            if (publish_pending(engine, entry, monotonic))
+                return -1;
+            flow = *entry;
         } else {
             engine->intake.rejected++;
             free_live(engine, entry);
@@ -987,56 +1084,68 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
         }
         struct flow_tuple tuple = packet_tuple(&packet);
         struct native_dpi_binding binding = {0};
-        enum native_dpi_admission admitted = engine->standard_conntrack ? dpi_bind :
-            engine->admit(engine->context, &tuple, time, NULL, &binding);
+        if (monotonic - engine->miss_window >= miss_window_us) {
+            engine->miss_window = monotonic;
+            engine->misses = 0;
+        }
+        /* Bound rotating misses once the waiting pool is saturated. A
+         * pending tuple still gets its second packet or reply checked. */
+        if (!retry && !engine->available && engine->misses >= miss_budget)
+            return 0;
+        uint32_t key = endpoint_hash(&packet.src) ^ (endpoint_hash(&packet.dst) * 31U);
+        struct cooldown *gate = &engine->cooldown[(key ^ (key >> 16)) & 255];
+        bool repeat = gate->until && monotonic < gate->until + pending_lifetime_us &&
+            gate->family == tuple.family && gate->vlan == packet.vlan &&
+            gate->protocol == tuple.protocol && same_endpoint(&gate->src, &packet.src) &&
+            same_endpoint(&gate->dst, &packet.dst);
+        if (!retry && repeat && monotonic < gate->until)
+            return 0;
+        enum native_dpi_admission admitted = engine->admit(engine->context, &tuple, time, NULL, &binding);
         if (admitted == dpi_error)
             return -1;
-        if (admitted == dpi_reject)
-            return 0;
-        if (admitted == dpi_wait && engine->intake.pending == engine->pending_limit) {
-            engine->capacity_skips++;
-            return 0;
-        }
-        flow = calloc(1, sizeof(*flow));
-        if (!flow)
-            return -1;
-        flow->dpi = ndpi_flow_malloc(sizeof(*flow->dpi));
-        if (!flow->dpi) {
-            free(flow);
-            return -1;
-        }
-        memset(flow->dpi, 0, sizeof(*flow->dpi));
-        flow->identity = packet;
-        flow->identity.l3 = NULL;
-        if (admitted == dpi_wait) {
-            unsigned ip_bytes = packet.family == 4 ? be16(packet.l3 + 2) :
-                                                     40U + be16(packet.l3 + 4);
-            if (ip_bytes > packet.length) {
-                ndpi_free_flow(flow->dpi);
-                free(flow);
+        if (admitted != dpi_bind) {
+            engine->misses++;
+            /* Give packet two one immediate chance. Further misses for the
+             * same direction cool down; a reply has its own directional key. */
+            *gate = (struct cooldown){ packet.src, packet.dst, tuple.family, packet.vlan,
+                                      tuple.protocol, monotonic + (repeat ? miss_window_us : 0) };
+            if (admitted != dpi_wait || repeat || !engine->available)
                 return 0;
-            }
-            flow->identity.length = (uint16_t)ip_bytes;
-        }
-        flow->first = time;
-        flow->binding = binding;
-        flow->binding.bound = !engine->standard_conntrack && admitted == dpi_bind;
-        if (engine->retain_mac && (!flow->binding.bound || binding.lan_device)) {
-            if (!flow->binding.bound)
-                memcpy(flow->ethernet, data, sizeof(flow->ethernet));
-            else
-                memcpy(flow->ethernet, native_lan_mac(data, binding.first_is_reply), native_mac_bytes);
-            flow->ethernet_present = true;
-        }
-        if (admitted == dpi_wait) {
-            flow->pending = true;
-            flow->captured_usec = time;
-            flow->next_probe = monotonic + pending_first_probe_us;
+            unsigned ip_bytes = packet.family == 4 ? be16(packet.l3 + 2) : 40U + be16(packet.l3 + 4);
+            if (ip_bytes > packet.length)
+                return 0;
+            struct waiting *slot = engine->available;
+            engine->available = slot->next;
+            flow = &slot->flow;
+            *flow = (struct flow){ .identity = packet, .pending = true, .captured_usec = time,
+                                    .next_probe = monotonic + pending_first_probe_us };
+            memcpy(slot->data, packet.l3, packet.length);
+            flow->identity.l3 = slot->data;
             engine->intake.retained++;
             engine->intake.pending++;
+        } else {
+            flow = calloc(1, sizeof(*flow));
+            if (!flow)
+                return -1;
+            flow->identity = packet;
+            flow->identity.l3 = NULL;
+            flow->binding = binding;
+            if (engine->retain_mac && binding.lan_device) {
+                memcpy(flow->ethernet, data, sizeof(flow->ethernet));
+                flow->ethernet_present = true;
+            }
+            if (!start_inspection(engine, flow, &bypassed)) {
+                free(flow);
+                return -1;
+            }
+            engine->active++;
+        }
+        flow->first = time;
+        if (engine->retain_mac && flow->pending) {
+            memcpy(flow->ethernet, data, sizeof(flow->ethernet));
+            flow->ethernet_present = true;
         }
         *entry = flow;
-        engine->active++;
         flow->observed_dscp[0] = flow->observed_dscp[1] = native_dscp_unavailable;
         if (engine->queries_enabled) {
             flow->query_id = ++engine->query_id;
@@ -1064,8 +1173,13 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
     flow->bytes[direction] += packet.payload;
     flow->ended |= packet.ended;
     append_live(engine, flow);
-    if (!engine->failed && flow->dpi)
-        inspect(engine, reader, flow, &packet);
+    if (!engine->failed) {
+        if (flow->dpi)
+            inspect(engine, reader, flow, &packet);
+        else if (bypassed)
+            emit_early_bypass(engine, reader, flow);
+    }
+    flow->fresh = false;
     if (flow->stale)
         free_live(engine, entry);
     return engine->failed ? -1 : 1;
@@ -1099,20 +1213,20 @@ int native_dpi_tick(struct native_dpi *engine, uint64_t time, bool may_bind) {
          (flow = engine->queues[live_pending].first) && flow->next_probe <= time; ++n) {
         unsigned direction = 0;
         struct flow **entry = lookup_live(engine, &flow->identity, &direction);
-        if (time - flow->last >= pending_lifetime_us) {
+        if (time - flow->last >= pending_lifetime_us || engine->active >= engine->limit) {
             engine->intake.expired++;
             free_live(engine, entry);
         } else if (!may_bind) {
             break;
         } else {
-            enum native_dpi_admission admission = engine->standard_conntrack ?
-                classify_connection(engine, flow) : bind_pending(engine, flow, 0);
+            enum native_dpi_admission admission = bind_pending(engine, flow, 0);
             switch (admission) {
             case dpi_error:
                 return -1;
             case dpi_bind:
-                publish_pending(engine, reader, flow, time);
-                if (flow->stale)
+                if (publish_pending(engine, entry, time))
+                    return -1;
+                if ((*entry)->stale)
                     free_live(engine, entry);
                 break;
             case dpi_wait:
@@ -1205,6 +1319,8 @@ void native_dpi_reset(struct native_dpi *engine) {
             free_live(engine, &engine->index[i]);
         }
     }
+    memset(engine->cooldown, 0, sizeof(engine->cooldown));
+    engine->misses = 0;
     native_dpi_cancel_page(engine);
 }
 
@@ -1219,6 +1335,11 @@ void native_dpi_standard_conntrack(struct native_dpi *engine) {
 void native_dpi_enable_header_rules(struct native_dpi *engine)
 {
     engine->header_rules = true;
+}
+
+void native_dpi_set_early_table(struct native_dpi *engine, const struct early_table *table)
+{
+    engine->early_table = table;
 }
 
 void native_dpi_retain_mac(struct native_dpi *engine) {
@@ -1282,9 +1403,9 @@ static int project_flow(struct native_dpi *engine, const struct flow *flow, bool
         .connection_started_ns = flow->binding.identity.started_ns,
         .event = flow_event(flow), .label_kind = flow->label_kind,
         .identity = flow->binding.bound ? native_identity_confirmed : flow->pending ? native_identity_pending :
-                    flow->admission_unavailable ? native_identity_unavailable : native_identity_unattempted,
+                     native_identity_unattempted,
         .first_is_reply = flow->binding.first_is_reply,
-        .inspection_complete = flow->dpi == NULL,
+        .inspection_complete = !flow->pending && flow->dpi == NULL,
         .observed_dscp = { flow->observed_dscp[0], flow->observed_dscp[1] },
         .decision = &flow->decision,
         .submitted_winner = flow->binding.last_verdict,
@@ -1506,6 +1627,7 @@ void native_dpi_close(struct native_dpi *engine) {
     for (unsigned i = 0; i < engine->buckets; ++i)
         while (engine->index[i])
             free_live(engine, &engine->index[i]);
+    free(engine->waiting);
     free(engine->index);
     free(engine->recent);
     for (unsigned i = 0; i < engine->reader_count; i++) {

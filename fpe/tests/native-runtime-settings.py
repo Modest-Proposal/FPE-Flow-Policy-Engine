@@ -10,7 +10,7 @@ root = Path(sys.argv[1]).resolve()
 assert root != Path("/")
 config = root / "etc/config/fpe"
 init = root / "etc/init.d/fpe"
-status = root / "var/run/fpe-enforcement.json"
+status = root / "var/run/fpe-native/enforcement.json"
 trace = root / "var/run/test-trace"
 fail = root / "var/run/test-fail-activation"
 capability = root / "var/run/test-native-build"
@@ -29,7 +29,7 @@ case "$1" in
     read -r build < /var/run/test-native-build
     [ "$build" = parallel ];;
   check_runtime)
-    case "$*" in *unavailable*) exit 1;; esac
+    case "$*" in *unavailable*|*999*) exit 1;; esac
     exit 0;;
   reload|restart)
     [ "$1" != reload ] || [ ! -f /var/run/test-fail-activation ] || exit 1
@@ -49,7 +49,7 @@ case "$1" in
             runtime=',"native_runtime":{"effective_workers":'${workers:-1}',"conntrack_mode":"'${mode:-timestamp}'","marking_mode":"stock"},"tc_bpf":{"marking_mode":"stock","early_reason":"disabled","early_rules":0}'
         fi
     fi
-    printf '{"pid":%s,"updated":%s%s}\\n' "$pid" "$(/bin/busybox date +%s)" "$runtime" > /var/run/fpe-enforcement.json;;
+    printf '{"pid":%s,"updated":%s%s}\\n' "$pid" "$(/bin/busybox date +%s)" "$runtime" > /var/run/fpe-native/enforcement.json;;
   *) exit 0;;
 esac
 """)
@@ -150,7 +150,7 @@ for key in ("timestamp", "acct"):
 assert "Timestamp conntrack mode requires" in save(**{**candidate, "native_conntrack_mode": "timestamp"})["error"]
 
 before = config.read_text()
-assert "preflight rejected" in save(**{**candidate, "native_writer_cpus": "unavailable"})["error"]
+assert "preflight rejected" in save(**{**candidate, "native_writer_cpus": "999"})["error"]
 assert config.read_text() == before
 assert "reload" not in trace.read_text()
 assert save(**candidate)["ok"]
@@ -298,6 +298,14 @@ assert save(**{**candidate, "native_recent_flows": "64", "native_recent_ttl": "1
 assert save(**{**candidate, "native_flow_query": "0", "native_recent_flows": "64", "native_recent_ttl": "180"})["ok"]
 assert read()["configured"]["native_recent_flows"] == "64"
 assert save(**{**candidate, "native_recent_flows": "0", "native_recent_ttl": "300"})["ok"]
+
+# CPU-list allowlist (#274): reject shell metacharacters/invalid tokens, accept numeric ranges and 'inherit'.
+for bad_writer in ("0;1", "0$(id)", "0|1", "foo", "0\n1"):
+    assert "writer CPU list" in save(**{**candidate, "native_writer_cpus": bad_writer})["error"]
+for bad_worker in ("0;rm -rf /", "0$(id)", "0|1", "0;foo", "0`id`"):
+    assert "worker CPU list" in save(**{**candidate, "native_workers": "2", "native_ring_blocks": "", "native_worker_cpus": bad_worker})["error"]
+assert save(**{**candidate, "native_workers": "2", "native_ring_blocks": "", "native_worker_cpus": "inherit;0,2-3", "native_writer_cpus": "inherit"})["ok"]
+assert save(**{**candidate, "native_workers": "1", "native_worker_cpus": "", "native_writer_cpus": ""})["ok"]
 
 # Retired distributor/collector paths are explicitly rejected while legacy UCI keys surface warnings.
 assert "retired" in save(dpi_source="distributor")["error"]

@@ -16,7 +16,7 @@ if [ "${1:-}" = --help ]; then
 fi
 printf 'fped %s\n' "$*" >> "$trace"
 for arg in "$@"; do
-    case "$arg" in *unavailable*) exit 1;; esac
+    case "$arg" in *unavailable*|*999*) exit 1;; esac
 done
 [ "$reject" = 0 ]
 STUB
@@ -60,6 +60,9 @@ reload_service
 grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-profile /etc/fpe/dpi.json --check-native$' "$trace"
 sed -n '/^fped /{p;q;}' "$trace" | grep -q -- '--check-native$'
 grep -q "^command $work/fped --native-capture eth8 .*--native-profile /etc/fpe/dpi.json$" "$trace"
+grep -q '^no_new_privs 1$' "$trace"
+grep -q '^command .* --user fpe ' "$trace"
+grep -q 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' "$trace"
 grep -q 'FPE_RESTART_STATE=/var/run/fpe-native/restart.state' "$trace"
 ! grep -Eq 'fpe-supervise|FPE_(LEARNING_DIR|PROFILE_DIR)=|--tc-early-object' "$trace"
 test "$(sed -n '2p' "$trace")" = stop
@@ -97,7 +100,7 @@ test "$(sed -n '2p' "$trace")" = stop
 ! grep -Eq 'fpe-supervise|fpe-live|ndpid-service' "$trace"
 
 : > "$trace"
-cfg_native_worker_cpus='1;unavailable;inherit;0,2'
+cfg_native_worker_cpus='1;999;inherit;0,2'
 if reload_service; then exit 1; fi
 grep -q -- '--check-native$' "$trace"
 ! grep -Eq '^stop$|^command ' "$trace"
@@ -139,8 +142,7 @@ grep -q -- '--native-workers 8 .*--native-worker-cpus 1;inherit;2-3;inherit;inhe
 
 : > "$trace"
 if check_runtime 'native_worker_cpus=1;unavailable;inherit;0,2'; then exit 1; fi
-grep -q -- '--check-native$' "$trace"
-! grep -Eq '^stop$|^command ' "$trace"
+! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
 
 : > "$trace"
 if check_runtime dpi_source=distributor; then exit 1; fi
@@ -171,6 +173,21 @@ if reload_service; then exit 1; fi
 ! grep -q '^stop$' "$trace"
 grep -q -- '--check-native$' "$trace"
 reject=0
+
+# CPU-list allowlist (#274): valid lists pass; shell metacharacters and invalid tokens are rejected before stop/start.
+: > "$trace"
+check_runtime native_workers=2 native_worker_cpus='inherit;0,2-3; 1' native_writer_cpus='inherit'
+grep -q -- '--check-native$' "$trace"
+for bad_worker in '0;rm -rf /' '0$(id)' '0|1' '0`id`' '0;foo'; do
+    : > "$trace"
+    if check_runtime native_workers=2 native_worker_cpus="$bad_worker"; then exit 1; fi
+    ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+done
+for bad_writer in '0;1' '0$(id)' '0|1' 'foo'; do
+    : > "$trace"
+    if check_runtime native_writer_cpus="$bad_writer"; then exit 1; fi
+    ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+done
 
 # Retired distributor source and nftables backend are rejected cleanly without stopping or starting.
 : > "$trace"

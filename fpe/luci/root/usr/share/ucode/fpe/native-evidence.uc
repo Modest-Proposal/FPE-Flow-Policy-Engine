@@ -9,6 +9,8 @@ const footerReserve = 320;
 const resumeReserve = 512;
 
 function readJSON(path) {
+    if (fs.lstat(path)?.type != 'file')
+        return null;
     const data = fs.readfile(path, 4096);
     try { return data ? json(data) : null; } catch (e) { return null; }
 }
@@ -17,7 +19,9 @@ function writeJSONPrivate(path, value) {
     const tmp = path + '.next';
     const data = sprintf('%J\n', value);
     fs.unlink(tmp);
-    const file = fs.open(tmp, 'w', 0600);
+    // The private 0700 directory limits access to root and the service UID.
+    // Publish a root-owned request readable by the dropped worker.
+    const file = fs.open(tmp, 'wx', 0644);
     if (!file)
         return false;
     const ok = file.write(data) == length(data) && file.close();
@@ -42,7 +46,16 @@ export function nativeStore(directory, lockDir) {
     const log = directory + '/events.jsonl';
     const lock = lockDir || '/var/run/fpe-native-evidence.lock';
 
+    // The daemon owns this directory after startup. Never follow a
+    // substituted directory when operating on controls as root.
+    function unsafeDirectory() {
+        const info = fs.lstat(directory);
+        return info && info.type != 'directory';
+    }
+
     function withLock(fn) {
+        if (unsafeDirectory())
+            return { error: 'Unsafe native evidence directory.' };
         if (!fs.mkdir(lock, 0700))
             return { error: 'Another evidence control operation is in progress. Try again shortly.' };
         let res;
@@ -103,8 +116,8 @@ export function nativeStore(directory, lockDir) {
     function verifiedFinishedSize(result) {
         if (!result || type(result.bytes) != 'int' || result.bytes <= 0)
             return false;
-        const st = fs.stat(log);
-        return !!(st && st.size == result.bytes);
+        const st = fs.lstat(log);
+        return !!(st && st.type == 'file' && st.size == result.bytes);
     }
 
     function nextAttempt(request, result) {
@@ -114,6 +127,8 @@ export function nativeStore(directory, lockDir) {
     }
 
     function status(now, rt) {
+        if (unsafeDirectory())
+            return { state: 'unavailable', source: 'native' };
         const activeCapable = !!(rt && rt.active_capable === true);
         const confirmedStopped = !!(rt && rt.confirmed_stopped === true);
         const result = readJSON(progress);
@@ -298,6 +313,8 @@ export function nativeStore(directory, lockDir) {
     }
 
     function chunk(args) {
+        if (unsafeDirectory())
+            return { error: 'Unsafe native evidence directory.' };
         /* Read authoritative completed status directly without daemon capability discovery. */
         const result = readJSON(progress);
         const request = readJSON(control);
@@ -311,8 +328,8 @@ export function nativeStore(directory, lockDir) {
             type(result.bytes) != 'int' || result.bytes <= 0 ||
             type(offset) != 'int' || offset < 0 || offset >= result.bytes || offset % chunkSize)
             return { error: 'The completed capture is unavailable.' };
-        const st = fs.stat(log);
-        if (!st || st.size != result.bytes)
+        const st = fs.lstat(log);
+        if (st?.type != 'file' || st.size != result.bytes)
             return { error: 'The capture size no longer matches its completed status.' };
         const file = fs.open(log, 'r');
         if (!file)

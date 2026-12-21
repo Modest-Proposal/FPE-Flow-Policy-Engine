@@ -21,8 +21,7 @@ struct native_query;
 int native_query_check(const char *path);
 struct native_query *native_query_open(const char *path, const char *device, const char *side,
                                        struct native_dpi *dpi);
-struct native_query *native_query_open_parallel(const char *path, const char *device, const char *side,
-                                                struct native_parallel *parallel);
+void native_query_set_parallel(struct native_query *query, struct native_parallel *parallel);
 int native_query_append(struct json_object *rows, const struct native_flow_summary *flow, int worker,
                         const struct native_flow_decision *submitted, bool detail);
 int native_query_project(struct native_projection *projection, const struct native_flow_summary *flow,

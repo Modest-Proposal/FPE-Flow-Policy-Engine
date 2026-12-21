@@ -21,7 +21,7 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
     const struct policy *policy, struct conntrack *tracker, struct enforcer *enforcer, bool queries,
     unsigned recent_limit, unsigned recent_ttl, struct native_placement *placement,
     const uint8_t *capture_mac, struct enforcer_handoff *handoff, bool header_rules,
-    struct native_evidence *evidence);
+    const struct early_table *early_table, struct native_evidence *evidence);
 int native_parallel_step(struct native_parallel *parallel, native_parallel_apply apply, void *context, struct native_query *query, bool sampling);
 bool native_parallel_recent_enabled(const struct native_parallel *parallel);
 int native_parallel_page(struct native_parallel *parallel, bool start, struct json_object *rows);

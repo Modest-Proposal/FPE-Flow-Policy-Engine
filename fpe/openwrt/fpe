@@ -135,6 +135,29 @@ load_profile() {
     config_get tc_wan main tc_wan
 }
 
+valid_cpu_list() {
+    local value="$1" allow_semi="$2" rest raw part
+    [ -n "$value" ] || return 0
+    case "$value" in *[!0-9a-z,\;\ -]*) return 1;; esac
+    if [ "$allow_semi" != 1 ]; then
+        case "$value" in *\;*) return 1;; esac
+    fi
+    rest="$value"
+    while :; do
+        raw="${rest%%;*}"
+        part="$raw"
+        while [ "${part# }" != "$part" ]; do part="${part# }"; done
+        while [ "${part% }" != "$part" ]; do part="${part% }"; done
+        case "$part" in
+            ''|inherit) ;;
+            *[!0-9,\ -]*) return 1;;
+        esac
+        [ "$raw" != "$rest" ] || break
+        rest="${rest#*;}"
+    done
+    return 0
+}
+
 valid_profile() {
     [ "$enabled" = 1 ] || return 0
     if [ "$dpi_source" != native ]; then
@@ -154,6 +177,8 @@ valid_profile() {
     case "$native_conntrack_mode" in ''|standard|timestamp) ;; *) return 1;; esac
     case "$early_marking" in ''|0|1) ;; *) return 1;; esac
     case "$native_workers" in 1|[2-8]) ;; *) return 1;; esac
+    valid_cpu_list "$native_worker_cpus" 1 || return 1
+    valid_cpu_list "$native_writer_cpus" 0 || return 1
     case "$native_recent_flows" in ''|*[!0-9]*|????*) return 1;; esac
     case "$native_recent_ttl" in ''|*[!0-9]*|?????*) return 1;; esac
     [ "$native_recent_flows" -le 512 ] && [ "$native_recent_ttl" -le 3600 ] || return 1
@@ -178,7 +203,7 @@ valid_profile() {
 native_command() {
     local operation="$1" device
     set -- /usr/sbin/fped --native-capture "$native_capture" --native-capture-side "$native_capture_side" \
-        --policy "$policy" --conntrack-zone "$zone" --wan-interface "$wan" \
+        --user fpe --policy "$policy" --conntrack-zone "$zone" --wan-interface "$wan" \
         --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o --flow-limit "$flow_limit" --mark-ttl "$mark_ttl"
     for device in $tc_upload; do
         set -- "$@" --tc-upload-interface "$device"
@@ -194,9 +219,6 @@ native_command() {
         fi
     fi
     if [ "$native_evidence" = 1 ]; then
-        if [ "$operation" != check ]; then
-            mkdir -p /var/run/fpe-native && chmod 700 /var/run/fpe-native
-        fi
         set -- "$@" --native-evidence-dir /var/run/fpe-native/evidence
     fi
     [ -z "$native_profile" ] || set -- "$@" --native-profile "$native_profile"
@@ -210,10 +232,11 @@ native_command() {
     fi
     [ -z "$native_writer_cpus" ] || set -- "$@" --native-writer-cpus "$native_writer_cpus"
     if [ "$operation" = check ]; then
-        FPE_STATUS_FILE=/var/run/fpe-enforcement.json FPE_RETENTION="$retention" "$@" --check-native
+        FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json FPE_RETENTION="$retention" "$@" --check-native
     else
         procd_set_param command "$@"
-        procd_set_param env "FPE_RETENTION=$retention" 'FPE_STATUS_FILE=/var/run/fpe-enforcement.json' \
+        procd_set_param no_new_privs 1
+        procd_set_param env "FPE_RETENTION=$retention" 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' \
             'FPE_RESTART_STATE=/var/run/fpe-native/restart.state'
     fi
 }

@@ -3,8 +3,9 @@
 
 import * as fs from 'fs';
 
-const tc = '/sbin/tc', timeout = '/usr/bin/timeout';
+const tc = '/sbin/tc';
 const statsLimit = 128 * 1024, filterLimit = 32 * 1024, queueLimit = 16, redirectLimit = 4;
+const tcTimeoutMs = 1000;
 const tinFields = ['sent_bytes', 'sent_packets', 'drops', 'ecn_mark', 'backlog_bytes',
     'avg_delay_us', 'peak_delay_us', 'base_delay_us', 'target_us', 'threshold_rate'];
 
@@ -12,12 +13,27 @@ function safeDevice(name) {
     return type(name) == 'string' && match(name, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/);
 }
 
-function tcJSON(args, limit) {
-    const pipe = fs.popen(timeout + ' 1 ' + tc + ' ' + args + ' 2>/dev/null', 'r');
-    if (!pipe)
+function tcJSON(argv, limit) {
+    const dir = fs.mkdtemp('/tmp/fpe-tc-XXXXXX');
+    if (!dir)
         return null;
-    const data = pipe.read(limit + 1);
-    const ok = pipe.close() == 0;
+    const out = dir + '/out';
+    let data = null;
+    let ok = false;
+    try {
+        ok = system(['/bin/sh', '-c', 'out=$1; shift; exec "$@" >"$out" 2>/dev/null', 'fpe-tc', out, tc, ...argv], tcTimeoutMs) === 0;
+        if (ok) {
+            const file = fs.open(out, 'r');
+            if (file) {
+                data = file.read(limit + 1);
+                file.close();
+            }
+        }
+    } catch (e) {
+        ok = false;
+    }
+    fs.unlink(out);
+    fs.rmdir(dir);
     if (!ok || !data || length(data) > limit)
         return null;
     try {
@@ -103,13 +119,13 @@ export function summarize(qdiscs, read, sampled) {
 };
 
 export function snapshot() {
-    if (!fs.access(tc, 'x') || !fs.access(timeout, 'x'))
+    if (!fs.access(tc, 'x'))
         return { error: 'Traffic-control JSON statistics are unavailable.' };
-    const qdiscs = tcJSON('-s -j qdisc show', statsLimit);
+    const qdiscs = tcJSON(['-s', '-j', 'qdisc', 'show'], statsLimit);
     if (qdiscs == null)
         return { error: 'Traffic-control statistics failed, timed out or exceeded the snapshot limit.' };
     const now = clock(true);
-    const result = summarize(qdiscs, device => tcJSON('-j filter show dev ' + device + ' ingress', filterLimit),
+    const result = summarize(qdiscs, device => safeDevice(device) ? tcJSON(['-j', 'filter', 'show', 'dev', device, 'ingress'], filterLimit) : null,
                              now[0] + now[1] / 1000000000);
     result.history_available = !!fs.access('/usr/share/luci/menu.d/luci-app-statistics.json', 'r');
     return result;

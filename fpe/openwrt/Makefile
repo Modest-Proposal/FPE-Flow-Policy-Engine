@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fpe
-PKG_VERSION:=0.2.0
+PKG_VERSION:=0.2.1
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-or-later AND LGPL-3.0-or-later
 PKG_LICENSE_FILES:=LICENSE
@@ -38,6 +38,7 @@ CMAKE_OPTIONS += -DFPE_BUILD_BPF=ON -DFPE_BUILD_MARK_CT=ON -DFPE_NATIVE_PARALLEL
 	-DFPE_BPF_INCLUDE_DIRS="$(TOOLCHAIN_DIR)/include;$(STAGING_DIR)/usr/include"
 
 define Package/fpe
+  USERID:=fpe:fpe
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Flow Policy Engine

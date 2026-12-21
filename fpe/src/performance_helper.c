@@ -9,6 +9,7 @@
 #include <json-c/json.h>
 #include <limits.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -86,6 +87,16 @@ static void put_text(json *object, const char *key, const char *text)
     json_object_object_add(object, key, json_object_new_string(text));
 }
 
+static bool status_owner(int dir, const char *name, uid_t uid)
+{
+    if (uid == geteuid())
+        return true;
+    if (dir != AT_FDCWD || strcmp(name, "/var/run/fpe-native/enforcement.json"))
+        return false;
+    struct passwd *service = getpwnam("fpe");
+    return service && service->pw_uid == uid;
+}
+
 static json *read_json(int dir, const char *name, struct stat *revision)
 {
     int fd = openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -93,7 +104,7 @@ static json *read_json(int dir, const char *name, struct stat *revision)
     if (fd < 0)
         return NULL;
     json *value = NULL;
-    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
+    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && status_owner(dir, name, info.st_uid) &&
         !(info.st_mode & 0077) && info.st_nlink == 1 && info.st_size > 0 && info.st_size <= max_json) {
         value = json_object_from_fd(fd);
         if (value && revision)

@@ -267,7 +267,11 @@ function componentVersions() {
     return { versions, sources };
 }
 
-const statusFile = '/var/run/fpe-enforcement.json';
+const nativeStatus = '/var/run/fpe-native/enforcement.json';
+const legacyStatus = '/var/run/fpe-enforcement.json';
+function statusPath() {
+    return fs.lstat(nativeStatus) || !fs.lstat(legacyStatus) ? nativeStatus : legacyStatus;
+}
 
 function isDemandDrivenStatus(status) {
     return type(status) == 'object' && status.status_protocol === 2 && status.detailed_trigger == 'sigusr1';
@@ -304,7 +308,10 @@ function sameFpedIdentity(a, b) {
 function parseStatusFile() {
     // Allow the appended per-owner counters for all eight native workers.
     const limit = 32768;
-    const data = fs.readfile(statusFile, limit + 1);
+    const path = statusPath();
+    if (fs.lstat(path)?.type != 'file')
+        return null;
+    const data = fs.readfile(path, limit + 1);
     if (data && length(data) <= limit) {
         try {
             const status = json(data);
@@ -339,13 +346,13 @@ function readMetrics() {
 
     const before = status.updated;
     const wasDetailed = status.detailed === true;
-    const beforeStat = fs.stat(statusFile);
+    const beforeStat = fs.stat(statusPath());
     let refreshed = null;
     if (system(['/bin/sh', '-c', 'kill -USR1 "$1" 2>/dev/null', 'fpe-rpc', '' + status.pid], 2000) === 0) {
         for (let attempt = 0; attempt < 16; attempt++) {
             sleep(25);
             const next = parseStatusFile();
-            const nextStat = fs.stat(statusFile);
+            const nextStat = fs.stat(statusPath());
             if (next && sameFpedIdentity(status, next) && next.detailed === true &&
                 type(next.updated) == 'int' &&
                 (next.updated != before || !wasDetailed ||
@@ -546,6 +553,20 @@ function applyRuntimeSettings(values) {
     return result;
 }
 
+function validCpuList(value, allowSemicolon, maxLen) {
+    if (type(value) != 'string' || length(value) > maxLen)
+        return false;
+    if (value == '')
+        return true;
+    const parts = allowSemicolon ? split(value, ';') : [value];
+    for (let raw in parts) {
+        const part = trim(raw);
+        if (part != '' && part != 'inherit' && !match(part, /^[0-9, -]+$/))
+            return false;
+    }
+    return true;
+}
+
 function saveNativeRuntime(v) {
     if (type(v) != 'object' || length(filter(keys(v), key => !(key in nativeDefaults))))
         return { error: 'Invalid FPE runtime settings.' };
@@ -567,7 +588,7 @@ function saveNativeRuntime(v) {
         (v.native_evidence != null && index(['0', '1'], v.native_evidence) < 0) ||
         (v.native_recent_flows != null && !numberInRange(v.native_recent_flows, 0, 512)) ||
         (v.native_recent_ttl != null && !numberInRange(v.native_recent_ttl, 0, 3600)) ||
-        type(v.native_writer_cpus) != 'string' || length(v.native_writer_cpus) > 512)
+        !validCpuList(v.native_writer_cpus, false, 512))
         return { error: 'Check the capture interface, capture side, conntrack mode, early marking, worker count, writer CPU list and Live Flows settings.' };
     if (v.native_recent_flows != null)
         v.native_recent_flows = sprintf('%d', int(v.native_recent_flows, 10));
@@ -586,7 +607,7 @@ function saveNativeRuntime(v) {
     } else if (!init('fpe', 'native_parallel_supported') ||
         (v.native_ring_blocks != '' && !numberInRange(v.native_ring_blocks, 1, 256)) ||
         (v.native_ring_retire_ms != null && v.native_ring_retire_ms != '' && !numberInRange(v.native_ring_retire_ms, 2, 20)) ||
-        type(v.native_worker_cpus) != 'string' || length(v.native_worker_cpus) > 4096) {
+        !validCpuList(v.native_worker_cpus, true, 4096)) {
         return { error: 'Parallel DPI requires an installed fanout selector and a valid ring budget, retirement timeout (2–20 ms) and worker CPU list.' };
     } else if (v.native_ring_retire_ms != null && v.native_ring_retire_ms != '') {
         v.native_ring_retire_ms = sprintf('%d', int(v.native_ring_retire_ms, 10));
@@ -883,7 +904,7 @@ function chunkEvidence(args) {
     return nativeEvidence.chunk(args);
 }
 
-const performance = controls(() => readStatus().status, statusFile, run, componentVersions);
+const performance = controls(() => readStatus().status, statusPath(), run, componentVersions);
 
 const methods = { performance_status: performance.status, performance_control: performance.control,
     performance_report: performance.report, flows: readFlows, policy: getPolicy, settings: getSettings, metrics: readMetrics, versions: componentVersions, queue_stats: queueStats,

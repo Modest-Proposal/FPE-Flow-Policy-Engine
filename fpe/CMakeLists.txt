@@ -119,3 +119,15 @@ target_compile_definitions(fpe-performance PRIVATE
 target_compile_options(fpe-performance PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(fpe-performance PRIVATE PkgConfig::JSONC)
 install(TARGETS fpe-performance RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR})
+
+option(FPE_HARDENING "Enable compiler and linker security hardening flags" ON)
+if(FPE_HARDENING)
+  set_target_properties(fped fpe-performance PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  foreach(hardened_target IN ITEMS fped fpe-performance)
+    target_compile_options(${hardened_target} PRIVATE
+      -fstack-protector-strong
+      $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE>
+      $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>)
+    target_link_options(${hardened_target} PRIVATE -pie -Wl,-z,relro,-z,now)
+  endforeach()
+endif()

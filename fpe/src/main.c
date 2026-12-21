@@ -5,6 +5,7 @@
 #include "build_version.h"
 #include "ownership.h"
 #include "conntrack.h"
+#include "early_policy.h"
 #include "enforce.h"
 #include "policy.h"
 #include "native_replay.h"
@@ -577,6 +578,7 @@ struct live_capture {
     struct enforcer *enforcer;
     struct conntrack *tracker;
     const struct policy *policy;
+    const struct early_table *early_bypass;
     struct counters *counts;
     const char *device;
     const uint8_t *capture_mac;
@@ -774,12 +776,17 @@ static int run_parallel(struct live_capture *live, const char *device, const cha
 {
     if (!live->standard_conntrack)
         conntrack_collect_birth_evidence(live->tracker);
+    struct native_query *query = flow_socket ?
+        native_query_open(flow_socket, device, live->wan ? "wan" : "lan", NULL) : NULL;
+    if (flow_socket && !query)
+        return EXIT_FAILURE;
     struct native_parallel *parallel = native_parallel_start(device, selector, workers, capacity, blocks,
         ring_retire_ms, zone, live->wan, live->standard_conntrack, config, live->policy, live->tracker,
         live->enforcer, flow_socket != NULL, recent_flows, recent_ttl, placement, live->capture_mac,
-        handoff, live->header_rules, live->evidence);
+        handoff, live->header_rules, live->early_bypass, live->evidence);
     if (!parallel) {
         perror("Start native parallel capture");
+        native_query_close(query);
         return EXIT_FAILURE;
     }
     struct reader reader = {
@@ -787,9 +794,10 @@ static int run_parallel(struct live_capture *live, const char *device, const cha
         .native_parallel = parallel,
         .matcher = live->policy->compiled ? "compiled" : "interpreted",
     };
-    struct native_query *query = flow_socket ?
-        native_query_open_parallel(flow_socket, device, live->wan ? "wan" : "lan", parallel) : NULL;
-    if (flow_socket && !query) {
+    if (query)
+        native_query_set_parallel(query, parallel);
+    if (native_evidence_start(live->evidence)) {
+        native_query_close(query);
         native_parallel_close(parallel);
         return EXIT_FAILURE;
     }
@@ -965,7 +973,7 @@ static struct json_object *restart_context(const struct policy *policy, const st
 static int usage(const char *program, int status)
 {
     fprintf(status == EXIT_SUCCESS ? stdout : stderr,
-            "Usage: %s --native-capture DEVICE --native-capture-side lan|wan --policy FILE\n"
+            "Usage: %s --native-capture DEVICE --native-capture-side lan|wan --policy FILE [--user NAME]\n"
             "       [--tc-early-object PATH] (optional IPv4/IPv6 header marking with stock fallback)\n"
             "       --conntrack-zone 0-65535 --wan-interface NAME --tc-bpf-object PATH\n"
             "       [--tc-upload-interface NAME ...] [--tc-wan-interface NAME ... | --tc-download-interface NAME]\n"
@@ -994,6 +1002,7 @@ int main(int argc, char **argv)
         return native_profile_check(argc, argv);
     const char *capture_name = NULL, *capture_side = NULL, *native_profile_path = NULL,
                *native_flow_socket = NULL, *native_evidence_dir = NULL;
+    const char *user = NULL;
     bool check_native = false;
     const char *conntrack_mode = NULL;
     const char *writer_cpus = NULL;
@@ -1002,7 +1011,7 @@ int main(int argc, char **argv)
     enum { capture_option = 256, capture_side_option, native_profile_option, native_flow_socket_option,
            native_evidence_dir_option, recent_flows_option, recent_ttl_option, check_native_option,
            worker_count_option, fanout_option, ring_blocks_option, ring_retire_ms_option,
-           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option };
+           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option, user_option };
 #ifdef FPE_NATIVE_PARALLEL
     const char *fanout = NULL, *worker_cpus = NULL;
     unsigned ring_blocks = 0, ring_retire_ms = 0;
@@ -1017,6 +1026,7 @@ int main(int argc, char **argv)
     const char *early_object = NULL;
     static const struct option options[] = {
         { "native-capture", required_argument, NULL, capture_option },
+        { "user", required_argument, NULL, user_option },
         { "check-native", no_argument, NULL, check_native_option },
         { "native-conntrack-mode", required_argument, NULL, conntrack_mode_option },
         { "native-capture-side", required_argument, NULL, capture_side_option },
@@ -1054,6 +1064,11 @@ int main(int argc, char **argv)
             if (conntrack_mode || (strcmp(optarg, "standard") && strcmp(optarg, "timestamp")))
                 return usage(argv[0], EXIT_FAILURE);
             conntrack_mode = optarg;
+            break;
+        case user_option:
+            if (user || !*optarg)
+                return usage(argv[0], EXIT_FAILURE);
+            user = optarg;
             break;
         case check_native_option:
             check_native = true;
@@ -1287,7 +1302,8 @@ int main(int argc, char **argv)
     }
     if (device_required && !live.wan)
         live.capture_mac = capture_mac;
-    if ((native_profile_path && native_profile_load(&dpi_profile, native_profile_path) < 0) ||
+    if (native_runtime_user(user) ||
+        (native_profile_path && native_profile_load(&dpi_profile, native_profile_path) < 0) ||
         native_check_capture(capture_name, device_required && !live.wan ? capture_mac : NULL) ||
         native_check_status(getenv("FPE_STATUS_FILE")) ||
         (native_flow_socket && native_query_check(native_flow_socket)) ||
@@ -1337,6 +1353,14 @@ int main(int argc, char **argv)
     }
     if ((owner = writer_lock()) < 0)
         goto done;
+    if (user && getenv("FPE_STATUS_FILE")) {
+        int directory = native_runtime_directory(getenv("FPE_STATUS_FILE"), true);
+        if (directory < 0) {
+            perror("Prepare private status directory");
+            goto done;
+        }
+        close(directory);
+    }
     const char *state_path = getenv("FPE_RESTART_STATE");
     if (state_path && *state_path) {
         int directory = native_runtime_directory(state_path, true);
@@ -1355,6 +1379,9 @@ int main(int argc, char **argv)
         perror("Apply native writer CPU affinity");
         goto done;
     }
+    struct early_table early_bypass = {0};
+    if (!early_compile(&policy, live.capture_mac, &early_bypass) && early_bypass.count)
+        live.early_bypass = &early_bypass;
     if (workers <= 1) {
         live.dpi = native_dpi_open_live(flow_limit, dpi_profile.document ? &dpi_profile.config : NULL,
                                         live_admit, live_event, &live);
@@ -1368,6 +1395,8 @@ int main(int argc, char **argv)
             native_dpi_enable_header_rules(live.dpi);
         if (live.capture_mac)
             native_dpi_retain_mac(live.dpi);
+        if (live.early_bypass)
+            native_dpi_set_early_table(live.dpi, live.early_bypass);
         unsigned ifindex = if_nametoindex(capture_name);
         if (!ifindex || native_ring_open(&capture, ifindex, 16, native_ring_retire_default_ms, false)) {
             fprintf(stderr, "Native capture requires a selectable Ethernet device (%s): %s\n",
@@ -1400,7 +1429,7 @@ int main(int argc, char **argv)
         }
     }
     if (native_evidence_dir) {
-        live.evidence = native_evidence_open(native_evidence_dir);
+        live.evidence = native_evidence_prepare(native_evidence_dir);
         if (!live.evidence) {
             perror("Open native evidence directory");
             goto done;
@@ -1434,6 +1463,8 @@ int main(int argc, char **argv)
         perror("FPE TC restart state lifecycle monitor");
         goto done;
     }
+    if (native_runtime_drop() || native_evidence_start(live.evidence))
+        goto done;
     fprintf(stderr, "Native FPE ready on %s (%s), conntrack %s\n",
             capture_name, capture_side, native_conntrack_name(&live));
     result = read_live(&capture, &live, placement, flow_limit, recent_flows, recent_ttl);

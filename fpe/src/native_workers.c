@@ -385,6 +385,8 @@ struct native_workers *native_workers_start(const char *device, const char *sele
             native_dpi_standard_conntrack(owner->dpi);
         if (owner->callbacks.header_rules)
             native_dpi_enable_header_rules(owner->dpi);
+        if (owner->callbacks.early_table)
+            native_dpi_set_early_table(owner->dpi, owner->callbacks.early_table);
         if (owner->callbacks.lifecycle)
             native_dpi_set_lifecycle_observer(owner->dpi, owner->callbacks.lifecycle_gen,
                                               owner->callbacks.lifecycle, owner->callbacks.lifecycle_context);
@@ -440,6 +442,12 @@ struct native_workers *native_workers_start(const char *device, const char *sele
     int mask_rc = pthread_sigmask(SIG_BLOCK, &usr1, &saved_mask);
     if (mask_rc) {
         errno = mask_rc;
+        goto error;
+    }
+    if (callbacks[0].before_threads && callbacks[0].before_threads()) {
+        int saved = errno;
+        pthread_sigmask(SIG_SETMASK, &saved_mask, NULL);
+        errno = saved;
         goto error;
     }
     sem_t startup;

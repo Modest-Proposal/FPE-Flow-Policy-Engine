@@ -169,8 +169,10 @@ int native_dpi_selected(struct native_dpi *engine, const struct native_flow_key 
 int native_dpi_recent_selected(struct native_dpi *engine, const struct native_flow_key *key,
                                uint64_t now_monotonic_usec, native_flow_visitor visitor, void *context);
 /* Set only at startup, before the owner processes any frame. */
+struct early_table;
 void native_dpi_standard_conntrack(struct native_dpi *engine);
 void native_dpi_enable_header_rules(struct native_dpi *engine);
+void native_dpi_set_early_table(struct native_dpi *engine, const struct early_table *table);
 void native_dpi_retain_mac(struct native_dpi *engine);
 void native_dpi_enable_queries(struct native_dpi *engine);
 enum { native_recent_max_flows = 512, native_recent_max_ttl = 3600 };

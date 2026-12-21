@@ -464,7 +464,7 @@ def wait_for_status(guest: QemuGuest, predicate_desc: str, check_fn, timeout: fl
     deadline = time.monotonic() + timeout
     last_raw = ""
     while time.monotonic() < deadline:
-        rc, out = guest.run("cat /var/run/fpe-enforcement.json 2>/dev/null || true", check=False)
+        rc, out = guest.run("cat /var/run/fpe-native/enforcement.json 2>/dev/null || true", check=False)
         last_raw = out
         if rc == 0 and out.startswith("{"):
             try:
@@ -659,6 +659,12 @@ def main() -> int:
             lambda d: d.get("tc_bpf", {}).get("attached") == 2
             and d.get("tc_bpf", {}).get("early_rules") == 0,
         )
+        pid = int(st1["pid"])
+        guest.run(f'test "$(id -u fpe)" -gt 0 && '
+                  f'test "$(ls -ln /var/run/fpe-native/enforcement.json | awk \'{{print $3}}\')" = "$(id -u fpe)" && '
+                  f'grep -Eq "^Uid:[[:space:]]+$(id -u fpe)[[:space:]]" /proc/{pid}/status && '
+                  f'grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/{pid}/status && '
+                  f'grep -Eq "^CapEff:[[:space:]]+0*8000001000$" /proc/{pid}/status')
         rt1, tc1 = st1.get("native_runtime", {}), st1.get("tc_bpf", {})
         assert rt1.get("marking_mode") == "stock" and tc1.get("marking_mode") == "stock", st1
         assert tc1.get("early_reason") == "disabled", st1

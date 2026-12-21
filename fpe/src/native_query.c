@@ -70,7 +70,7 @@ static int check_endpoint(int dir, const char *name, const char *owner, bool pre
     bool present = !fstatat(dir, name, &bound, AT_SYMLINK_NOFOLLOW);
     if (!present && errno != ENOENT)
         return -1;
-    if (present && (!S_ISSOCK(bound.st_mode) || bound.st_uid != geteuid() ||
+    if (present && (!S_ISSOCK(bound.st_mode) || !native_runtime_owner(bound.st_uid) ||
                     (bound.st_mode & 0777) != 0600))
         goto conflict;
 
@@ -82,7 +82,7 @@ static int check_endpoint(int dir, const char *name, const char *owner, bool pre
     }
     char record[96], expected[96];
     ssize_t size = -1;
-    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && info.st_uid == geteuid() &&
+    if (!fstat(fd, &info) && S_ISREG(info.st_mode) && native_runtime_owner(info.st_uid) &&
         (info.st_mode & 0777) == 0600 && info.st_nlink == 1)
         size = read(fd, record, sizeof(record) - 1);
     close(fd);
@@ -208,12 +208,20 @@ static struct native_query *open_query(const char *path, const char *device, con
     }
     if (fstatat(query->directory, query->name, &query->bound, AT_SYMLINK_NOFOLLOW))
         goto error;
+    int socket_path = openat(query->directory, query->name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (socket_path < 0)
+        goto error;
+    int changed = native_runtime_chown_socket(socket_path, &query->bound);
+    close(socket_path);
+    if (changed)
+        goto error;
     int fd = openat(query->directory, query->owner, O_WRONLY | O_CLOEXEC | O_EXCL | O_CREAT, 0600);
     if (fd < 0)
         goto error;
     char record[96];
     const int length = owner_record(record, sizeof(record), &query->bound);
-    bool saved = !fstat(fd, &query->recorded) && write(fd, record, length) == length;
+    bool saved = !fstat(fd, &query->recorded) && write(fd, record, length) == length &&
+                 !native_runtime_chown(fd);
     if (close(fd) || !saved || listen(query->listener, 4))
         goto error;
     if (dpi)
@@ -237,13 +245,9 @@ bool native_query_waiting(const struct native_query *query)
     return query && query->rows;
 }
 
-struct native_query *native_query_open_parallel(const char *path, const char *device, const char *side,
-                                                struct native_parallel *parallel)
+void native_query_set_parallel(struct native_query *query, struct native_parallel *parallel)
 {
-    struct native_query *query = open_query(path, device, side, NULL);
-    if (query)
-        query->parallel = parallel;
-    return query;
+    query->parallel = parallel;
 }
 #endif
 
@@ -784,7 +788,7 @@ void native_query_service_page(struct native_query *query, short events, bool pa
         struct ucred peer;
         socklen_t length = sizeof(peer);
         if (getsockopt(query->client, SOL_SOCKET, SO_PEERCRED, &peer, &length) ||
-            length != sizeof(peer) || peer.uid != geteuid()) {
+            length != sizeof(peer) || (peer.uid != 0 && peer.uid != geteuid())) {
             close_client(query);
             return;
         }

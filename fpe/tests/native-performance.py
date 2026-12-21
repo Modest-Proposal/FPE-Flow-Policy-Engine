@@ -14,10 +14,11 @@ fped, mark, pair, root = (Path(arg).resolve() for arg in sys.argv[1:5])
 provenance_only = sys.argv[5:] == ["--provenance-only"]
 assert provenance_only or len(sys.argv) == 5
 assert root != Path("/")
-status = root / "var/run/fpe-enforcement.json"
+status = root / "var/run/fpe-native/enforcement.json"
 state = root / "var/run/fpe-native-performance/state.json"
 legacy = root / "var/run/fpe-performance"
 assert not status.exists() and not state.exists() and not legacy.exists()
+status.parent.mkdir(parents=True, exist_ok=True)
 legacy.mkdir()
 packages = root / "lib/apk/db/installed"
 packages.parent.mkdir(parents=True, exist_ok=True)

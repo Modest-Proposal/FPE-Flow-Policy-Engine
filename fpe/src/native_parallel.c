@@ -4,6 +4,7 @@
 #include "native_parallel.h"
 #include "flow_owner.h"
 #include "native_evidence.h"
+#include "native_runtime.h"
 #include "native_policy.h"
 #include "native_query.h"
 
@@ -708,7 +709,7 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
     const struct policy *policy, struct conntrack *tracker, struct enforcer *enforcer, bool queries,
     unsigned recent_limit, unsigned recent_ttl, struct native_placement *placement,
     const uint8_t *capture_mac, struct enforcer_handoff *handoff, bool header_rules,
-    struct native_evidence *evidence)
+    const struct early_table *early_table, struct native_evidence *evidence)
 {
     if (recent_limit > native_recent_max_flows || recent_ttl > native_recent_max_ttl ||
         (recent_limit && !queries)) {
@@ -756,7 +757,9 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
         else if (handoff->signature)
             conntrack_collect_timestamp(owner->tracker);
         callbacks[i] = (struct native_worker_callbacks) {
-            .admit = admit, .notify = classify, .context = owner, .retain_mac = capture_mac != NULL,
+            .before_threads = native_runtime_drop,
+            .admit = admit, .notify = classify, .early_table = early_table,
+            .context = owner, .retain_mac = capture_mac != NULL,
             .standard_conntrack = standard_conntrack, .header_rules = header_rules,
             .control_fd = owner->destroys.wake_fd, .control = handle_destroy,
             .recovered = handle_recovered, .decisions = owner_decisions,

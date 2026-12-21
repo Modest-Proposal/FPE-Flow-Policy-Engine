@@ -10,7 +10,7 @@ import time
 root = Path(sys.argv[1]).resolve()
 assert root != Path("/")
 
-status = root / "var/run/fpe-enforcement.json"
+status = root / "var/run/fpe-native/enforcement.json"
 sigcount = root / "var/run/test-sigusr1-count"
 mode_file = root / "var/run/test-usr1-mode"
 fake_fped = root / "usr/sbin/fped"
@@ -72,6 +72,13 @@ try:
         now = int(time.time())
         # Fresh legacy status (no status_protocol / detailed_trigger): must NOT signal.
         legacy_fresh = {"pid": lpid, "updated": now, "installs": 3, "native_runtime": {"effective_workers": 2}}
+        old_path = root / "var/run/fpe-enforcement.json"
+        assert not old_path.exists()
+        old_path.write_text(json.dumps(legacy_fresh))
+        try:
+            assert rpc("metrics") == {"available": True, "status": legacy_fresh}
+        finally:
+            old_path.unlink()
         status.write_text(json.dumps(legacy_fresh))
         res = rpc("metrics")
         assert res == {"available": True, "status": legacy_fresh}, res
@@ -93,18 +100,18 @@ count=0
 echo 0 > /var/run/test-sigusr1-count
 now=$(/bin/busybox date +%s)
 old=$((now - 60))
-printf '{"pid":%s,"pid_start_ticks":777888,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":false,"native_runtime":{"effective_workers":2}}\n' "$$" "$old" > /var/run/fpe-enforcement.json
+printf '{"pid":%s,"pid_start_ticks":777888,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":false,"native_runtime":{"effective_workers":2}}\n' "$$" "$old" > /var/run/fpe-native/enforcement.json
 on_usr1() {
     count=$((count + 1))
     echo "$count" > /var/run/test-sigusr1-count
     mode=$(/bin/busybox cat /var/run/test-usr1-mode 2>/dev/null || echo normal)
     now=$(/bin/busybox date +%s)
     if [ "$mode" = "wrong_ticks" ]; then
-        printf '{"pid":%s,"pid_start_ticks":999999,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":true}\n' "$$" "$now" > /var/run/fpe-enforcement.json.next
-        /bin/busybox mv /var/run/fpe-enforcement.json.next /var/run/fpe-enforcement.json
+        printf '{"pid":%s,"pid_start_ticks":999999,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":true}\n' "$$" "$now" > /var/run/fpe-native/enforcement.json.next
+        /bin/busybox mv /var/run/fpe-native/enforcement.json.next /var/run/fpe-native/enforcement.json
     elif [ "$mode" != "hang" ]; then
-        printf '{"pid":%s,"pid_start_ticks":777888,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":true,"native_runtime":{"effective_workers":2},"native_health":{"sampled_workers":2,"sample_complete":true}}\n' "$$" "$now" > /var/run/fpe-enforcement.json.next
-        /bin/busybox mv /var/run/fpe-enforcement.json.next /var/run/fpe-enforcement.json
+        printf '{"pid":%s,"pid_start_ticks":777888,"status_protocol":2,"detailed_trigger":"sigusr1","updated":%s,"detailed":true,"native_runtime":{"effective_workers":2},"native_health":{"sampled_workers":2,"sample_complete":true}}\n' "$$" "$now" > /var/run/fpe-native/enforcement.json.next
+        /bin/busybox mv /var/run/fpe-native/enforcement.json.next /var/run/fpe-native/enforcement.json
     fi
 }
 trap on_usr1 USR1
