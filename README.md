@@ -64,6 +64,65 @@ A ready-to-import 6-rule v2 starter policy is included at [examples/starter-poli
 
 *(CLI / standalone Linux alternative: copy `starter-policy.json` to `/etc/fpe/policy.json`, validate it with `fped --check-policy /etc/fpe/policy.json`, and run `/etc/init.d/fpe reload` on OpenWrt or restart `fped`.)*
 
+## Quick CAKE SQM Setup (OpenWrt)
+
+FPE marks DSCP on your flows — **CAKE** does the actual queueing. OpenWrt's built-in `sqm-scripts` (`layer_cake.qos`) has zero resident daemon overhead and works cleanly with FPE once DSCP squashing/washing is disabled.
+
+> **Important:** Make sure DSCP **wash / squash is turned OFF** in CAKE/SQM — washing DSCP inside CAKE strips FPE's markings before or after queueing.
+
+### Option A: Copy-Paste UCI Script (Fastest)
+Install `sqm-scripts` (`apk add sqm-scripts luci-app-sqm` on OpenWrt 25.12), edit the four values at the top for your WAN interface and ~85–90% of your measured download/upload speeds (in kbit/s), and paste into an SSH session on your router:
+
+```sh
+WAN_IF="eth1"          # Your WAN interface (check with: uci get network.wan.device)
+DOWN_KBIT="90000"      # ~85-90% of your download speed in kbit/s (e.g. 90000 = 90 Mbit/s)
+UP_KBIT="25000"        # ~85-90% of your upload speed in kbit/s   (e.g. 25000 = 25 Mbit/s)
+OVERHEAD="44"          # Typical: 44 (fiber/Ethernet/DOCSIS), 34 (PPPoE), 18 (DOCSIS bare)
+
+uci delete sqm.fpe_wan 2>/dev/null || true
+uci set sqm.fpe_wan=queue
+uci set sqm.fpe_wan.enabled='1'
+uci set sqm.fpe_wan.interface="$WAN_IF"
+uci set sqm.fpe_wan.download="$DOWN_KBIT"
+uci set sqm.fpe_wan.upload="$UP_KBIT"
+uci set sqm.fpe_wan.qdisc='cake'
+uci set sqm.fpe_wan.script='layer_cake.qos'
+uci set sqm.fpe_wan.qdisc_advanced='1'
+uci set sqm.fpe_wan.squash_dscp='0'
+uci set sqm.fpe_wan.squash_ingress='0'
+uci set sqm.fpe_wan.ingress_ecn='ECN'
+uci set sqm.fpe_wan.egress_ecn='NOECN'
+uci set sqm.fpe_wan.qdisc_really_really_advanced='1'
+uci set sqm.fpe_wan.iqdisc_opts='nat dual-dsthost diffserv4'
+uci set sqm.fpe_wan.eqdisc_opts='nat dual-srchost diffserv4'
+uci set sqm.fpe_wan.linklayer='ethernet'
+uci set sqm.fpe_wan.overhead="$OVERHEAD"
+uci commit sqm
+/etc/init.d/sqm enable
+/etc/init.d/sqm restart
+```
+
+*(Want 8 priority tins instead of 4? Replace `diffserv4` with `diffserv8` in both `iqdisc_opts` and `eqdisc_opts` — the included starter policy works cleanly with both.)*
+
+### Option B: LuCI Walkthrough (`luci-app-sqm`)
+1. Install SQM (`apk add sqm-scripts luci-app-sqm`) and open **Network → SQM QoS** in LuCI.
+2. **Basic Settings tab:**
+   - Check **Enable this SQM instance**.
+   - Select your **Interface name** (your WAN device, e.g., `eth1` or `pppoe-wan`).
+   - Set **Download speed** and **Upload speed** (in kbit/s) to ~85–90% of your real link speeds.
+3. **Queue Discipline tab:**
+   - **Queuing discipline:** `cake`
+   - **Queue setup script:** `layer_cake.qos` *(do not use `piece_of_cake.qos`, which ignores DSCP tins)*.
+   - Check **Show and Use Advanced Configuration** and set:
+     - **Squash DSCP on inbound packets (ingress):** `DO NOT squash`
+     - **Ignore DSCP on ingress:** `Allow`
+   - Check **Show and Use Dangerous Configuration** and set:
+     - **Advanced option string to pass to the ingress queueing disciplines:** `nat dual-dsthost diffserv4`
+     - **Advanced option string to pass to the egress queueing disciplines:** `nat dual-srchost diffserv4`
+4. **Link Layer Adaptation tab:**
+   - Choose **Ethernet with overhead** and enter your per-packet overhead (typically `44` for fiber/Ethernet/cable or `34` for PPPoE).
+5. Click **Save & Apply**, then open **Services → Flow Policy Engine → Queues** to verify your CAKE tins (**Bulk**, **Best Effort**, **Video**, **Voice**) are active and counting traffic.
+
 ## Tested Hardware, Performance & Sizing
 
 ### Development & Test Environment
