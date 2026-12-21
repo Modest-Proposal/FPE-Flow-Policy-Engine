@@ -30,12 +30,14 @@ FPE bridges that gap using modern Linux primitives — embedded `libnDPI`, zero-
 
 ## Stock vs. Enhanced Kernel Capabilities
 
-FPE runs out of the box on stock OpenWrt 25.12.6 (non-BTF, no `kallsyms`, no `nf_conntrack_timestamp`) with `fpe-mark.bpf.o`, standard conntrack admission, and Packet #1 early marking on LAN uploads.
+For most users, **stock OpenWrt 25.12.6 works out of the box with no custom kernel required** — traffic is automatically classified by DPI, marked into the right CAKE queues, and static rules already get Packet #1 prioritization on LAN uploads (`fpe-mark.bpf.o`).
 
-If you run a full-featured Linux kernel — or choose to compile a custom OpenWrt kernel with **BTF (`CONFIG_DEBUG_INFO_BTF`)**, **`kallsyms` (`CONFIG_KALLSYMS`)**, and **`nf_conntrack_timestamp`** enabled — FPE detects those capabilities automatically at startup and unlocks two additional benefits:
+If you run a full-featured Linux kernel — or choose to compile a custom OpenWrt kernel with **BTF (`CONFIG_DEBUG_INFO_BTF`)**, **`kallsyms` (`CONFIG_KALLSYMS`)**, and **`nf_conntrack_timestamp`** enabled — FPE detects them automatically at startup and unlocks two extra refinements:
 
-- **Bidirectional Packet #1 early marking (`mark_ct.bpf.o`):** Extends packet-1 static/header early marking beyond LAN uploads to confirmed WAN reply packets using in-kernel conntrack lookup, so download/reply flows enter the right CAKE tin immediately instead of waiting for userspace verdict updates.
-- **Timestamp-assisted conntrack admission & clean restart handoff:** Uses kernel conntrack birth timestamps to prevent stale verdicts on rapid 5-tuple reuse and cleanly preserve confirmed TC verdicts across `fped` restarts without re-classifying active flows.
+- **Bidirectional Packet #1 early marking (`mark_ct.bpf.o` — uses BTF + `kallsyms`):**
+  - *What it fixes:* On stock OpenWrt, static/header rules (such as a gaming device or VoIP port range) prioritize outbound upload packets immediately on packet #1, while inbound reply packets wait a brief moment for FPE to record the connection. With BTF and `kallsyms`, the kernel can look up the connection directly and prioritize the very first inbound reply packet too — useful for latency-sensitive gaming and voice/video calls where even the opening packets matter.
+- **Timestamp-assisted connection tracking & seamless restarts (uses `nf_conntrack_timestamp`):**
+  - *What it fixes:* Busy routers rapidly reuse local port numbers as old connections close and new ones open. Kernel connection birth timestamps let FPE tell a brand-new connection apart from a recently closed one so an old priority label never accidentally sticks to the wrong traffic — and when you reload or restart FPE, active connections keep their priority smoothly instead of waiting to be re-classified.
 
 ## Repository Layout
 
