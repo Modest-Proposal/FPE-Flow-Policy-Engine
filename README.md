@@ -51,7 +51,18 @@ If you run a full-featured Linux kernel — or choose to compile a custom OpenWr
 
 ## Starter Policy
 
-A ready-to-import 6-rule v2 starter policy is included at [examples/starter-policy.json](examples/starter-policy.json). It maps `libnDPI` categories and core protocols cleanly into CAKE `diffserv4` / `diffserv8` tins (**Network Control** `CS6`, **Voice & VoIP** `EF`, **Online Gaming** `CS4` excluding generic `Steam` downloads, **Video Conferencing** `AF41`, **Streaming & Media** `AF31`, and **Bulk & Background** `CS1`) while leaving unmatched traffic in **Best Effort (`CS0`)**. Import it via **LuCI → FPE → Rules → Import and replace policy** or copy it to `/etc/fpe/policy.json`.
+A ready-to-import 6-rule v2 starter policy is included at [examples/starter-policy.json](examples/starter-policy.json). It maps `libnDPI` categories and core protocols cleanly into CAKE `diffserv4` / `diffserv8` tins (**Network Control** `CS6`, **Voice & VoIP** `EF`, **Online Gaming** `CS4` excluding generic `Steam` downloads, **Video Conferencing** `AF41`, **Streaming & Media** `AF31`, and **Bulk & Background** `CS1`) while leaving unmatched traffic in **Best Effort (`CS0`)**.
+
+### Walkthrough: Importing the Starter Policy in LuCI
+1. Open [examples/starter-policy.json](examples/starter-policy.json), click **Raw**, and save the file to your computer as `starter-policy.json`.
+2. In OpenWrt LuCI, go to **Services → Flow Policy Engine** and click **Rules** in the top navigation bar.
+3. In the top-right navigation bar, switch the interface mode from **Basic** to **Advanced** (policy import/export lives in Advanced mode).
+4. Scroll down to the **Policy management & status** card. *(Optional: click **Export saved rules** first to back up any existing rules.)*
+5. Under **Import and replace policy**, select your downloaded `starter-policy.json` file and confirm the prompt (*"Replace all saved router rules with this policy and apply it?"*).
+6. Wait for the status message **Rules saved and applied on the router.** The 6 starter rules will appear in the **Rules saved on the router** list with their CAKE tin badges, and you can switch back to **Basic** mode anytime.
+7. Open **Live Flows** and **Queues** to confirm active traffic is being classified and landing in the expected CAKE tins.
+
+*(CLI / standalone Linux alternative: copy `starter-policy.json` to `/etc/fpe/policy.json`, validate it with `fped --check-policy /etc/fpe/policy.json`, and run `/etc/init.d/fpe reload` on OpenWrt or restart `fped`.)*
 
 ## Tested Hardware, Performance & Sizing
 
