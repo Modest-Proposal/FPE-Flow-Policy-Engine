@@ -6,6 +6,29 @@ FPE is a native DPI and eBPF/TCX flow-policy engine for **modern Linux and OpenW
 
 `fped` runs standalone on modern Linux routers and gateways (no OpenWrt required), with first-class OpenWrt 25.12.6 packaging (`fpe`) and a modern offline LuCI interface (`luci-app-fpe`).
 
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/luci-live-flows-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/luci-live-flows-light.png">
+        <img alt="Live Flows" src="docs/images/luci-live-flows-light.png">
+      </picture>
+      <br><sub><b>Live Flows</b> (auto Light/Dark)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img alt="Rules and Early Marking" src="docs/images/luci-rules.png">
+      <br><sub><b>Rules &amp; Early Marking</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img alt="CAKE Queue Statistics" src="docs/images/luci-queues.png">
+      <br><sub><b>CAKE Queue Statistics</b></sub>
+    </td>
+  </tr>
+</table>
+<p align="center"><sub><i>Click any preview to view full-size · illustrative <code>luci-app-fpe</code> v0.2.0 mockups with synthetic data</i></sub></p>
+
 ## Why FPE Exists
 
 FPE started for a simple reason: nobody else had built it. Commercial routers and appliances have shipped closed, proprietary DPI-driven traffic classification for years, while open-source Linux and OpenWrt QoS tools remained stuck with a gap between two worlds:
@@ -24,26 +47,6 @@ FPE works *alongside* CAKE — it doesn't replace your shaper, it labels traffic
 - **Less congestion in Best Effort:** Moving heavy background transfers (updates, cloud backups, torrents) down to **Bulk** and moving voice, video calls, or games up to **Voice** / **Video** drains saturation out of the Best Effort lane, keeping latency and jitter low for both prioritized apps and normal web browsing.
 - **No packet stalls while classifying:** Static rules (by device, IP/CIDR, or port) mark packets starting on **Packet #1**. For DPI-classified rules (where the app isn't known until the opening handshake), those first few packets simply flow normally through CAKE's **Best Effort (`CS0`)** lane — FPE never holds or delays packets while inspecting them.
 - **Stable for the entire connection (no mid-match drops):** Once FPE classifies a flow, it writes a confirmed verdict into an in-kernel BPF map tied to that connection's Linux `conntrack` entry. Every remaining packet in that connection is marked at line rate directly in the kernel without re-running DPI — so a game match, voice call, or stream keeps its classification reliably for the full lifetime of the connection until it closes (or you change your policy). Optional follow-up inheritance (`retain`) can also bridge brief reconnects on the same endpoint.
-
-## Interface Preview
-
-Illustrative `luci-app-fpe` `v0.2.0` mockups rendered with synthetic RFC 1918 / RFC 5737 / RFC 3849 traffic data showing how flows are classified by `libnDPI`, marked by ordered rules, and steered into CAKE `diffserv4` tins:
-
-### Live Flows (adapts to Light / Dark theme)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/luci-live-flows-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/luci-live-flows-light.png">
-  <img alt="FPE LuCI Live Flows view showing active flows, KPI summary strip, CAKE tin filter chips, and per-flow DSCP markings" src="docs/images/luci-live-flows-light.png">
-</picture>
-
-### Rules & Early-Marking Cues
-
-![FPE LuCI Rules view showing priority-ordered drag-and-drop rule cards, DSCP tin pills, and Early-eligible / Early shadowed cues](docs/images/luci-rules.png)
-
-### CAKE Queue Statistics
-
-![FPE LuCI Queue Statistics view showing per-tin upload and download CAKE diffserv4 rates, latency, drops, and ECN marks](docs/images/luci-queues.png)
 
 ## Key Features
 
