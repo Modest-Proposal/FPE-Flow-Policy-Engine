@@ -42,6 +42,17 @@ FPE bridges that gap using modern Linux primitives — embedded `libnDPI`, zero-
 
 ## How FPE Works with CAKE (In Plain English)
 
+<p align="center">
+  <a href="docs/images/fpe-packet-lifecycle-dark.svg?raw=true">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/fpe-packet-lifecycle-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="docs/images/fpe-packet-lifecycle-light.svg">
+      <img alt="Flow Policy Engine Linux Network Stack and Packet Lifecycle" src="docs/images/fpe-packet-lifecycle-light.svg" width="100%">
+    </picture>
+  </a>
+</p>
+<p align="center"><sub><i>Click diagram to open full-window SVG · packets are marked inline at ingress before CAKE while <code>fped</code> copies the LAN bridge asynchronously (<a href="docs/images/fpe-packet-lifecycle-light.svg?raw=true">Light SVG</a> · <a href="docs/images/fpe-packet-lifecycle-dark.svg?raw=true">Dark SVG</a>)</i></sub></p>
+
 CAKE (`diffserv4`) splits your connection into four priority lanes ("tins"): **Bulk** (background downloads/backups), **Best Effort (`CS0`)** (everyday traffic), **Video** (streaming/conferencing), and **Voice** (latency-sensitive calls/gaming). Because most apps never mark their own packets, almost all traffic normally piles into **Best Effort**.
 
 FPE works *alongside* CAKE — it doesn't replace your shaper, it labels traffic right before CAKE queues it:
