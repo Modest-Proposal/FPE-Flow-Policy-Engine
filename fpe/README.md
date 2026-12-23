@@ -72,7 +72,7 @@ The supplied UCI profile is disabled by default and defaults to `dpi_source='nat
 ### Requirements, Compatibility & `sysupgrade`
 
 - **Flow offloading must be disabled:** Set `flow_offloading=0` and `flow_offloading_hw=0` in `/etc/config/firewall`. Offloaded flows bypass Linux TC ingress and `AF_PACKET`, preventing both DPI classification and DSCP marking.
-- **Recommended shaper companion:** Use `sqm-scripts` (`layer_cake.qos` with `nowash` in `eqdisc_opts`/`iqdisc_opts`). Avoid combining FPE with QoS managers that claim/delete `ingress`/`clsact` qdiscs or overwrite DSCP via `ctinfo`/nftables (`qosify`, `qosmate`, `QoS-Ex`, `dscpclassify`).
+- **Shaper companions:** `sqm-scripts` (`layer_cake.qos` with `nowash` in `eqdisc_opts`/`iqdisc_opts`) is the simplest drop-in companion. FPE can also work alongside QoS managers such as `qosmate` or `qosify` when they are configured not to interfere with FPE's marking (keep CAKE wash off, disable conflicting DSCP/nftables/`ctinfo` remarking rules, and avoid configurations that flush or replace FPE's `clsact`/TCX hooks).
 - **Hardware & RAM target:** Recommended for 64-bit ARM (`aarch64`) or `x86_64` routers with **256 MiB+ RAM** (~18–31 MiB RSS for 1–2 workers; Recent Flows automatically caps or disables itself under low-memory conditions).
 - **Dynamic WAN / PPPoE reconnects:** `service_triggers` registers `interface.*.up` procd reload triggers for watched WAN/PPPoE interfaces so TC BPF hooks automatically reattach after PPPoE redials or interface bounces.
 - **`sysupgrade` survival:** `/etc/config/fpe` (`conffiles`) and `/etc/fpe/` (`/lib/upgrade/keep.d/fpe`, preserving `policy.json` and any custom profiles) are automatically backed up across OpenWrt `sysupgrade`.
