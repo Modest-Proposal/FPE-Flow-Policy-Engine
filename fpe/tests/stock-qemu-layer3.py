@@ -604,11 +604,17 @@ def main() -> int:
                 raise AssertionError(f"Stock kernel check failed ({required_absent}):\n{kernel_info}")
         print("[kernel] Verified stock non-BTF OpenWrt 25.12.6 kernel (btf/kallsyms/timestamp absent)", flush=True)
 
-        # Ensure WAN (eth1) is up and has DHCP + DNS from QEMU slirp.
+        # Wait for netifd to finish configuring WAN (eth1) + DNS so it does not bounce eth1 mid-fetch.
         guest.run(
-            "ip link set eth1 up && (ifup wan 2>/dev/null || true) && "
-            "(ip route show default | grep -q eth1 || udhcpc -i eth1 -n -q -t 10 -s /usr/share/udhcpc/default.script)",
-            timeout=30,
+            "for i in $(seq 1 30); do "
+            "  ip route show default 2>/dev/null | grep -q eth1 && "
+            "  grep -q '^nameserver ' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null && break; "
+            "  sleep 1; "
+            "done; "
+            "ip route show default | grep -q eth1 || "
+            "  (ip link set eth1 up && (ifup wan 2>/dev/null || true) && "
+            "   (ip route show default | grep -q eth1 || udhcpc -i eth1 -n -q -t 10 -s /usr/share/udhcpc/default.script))",
+            timeout=60,
         )
         # Wait briefly for eth1 default route and host loopback reachability.
         guest.run(
@@ -629,7 +635,10 @@ def main() -> int:
 
         # Install runtime deps + supplied APKs (use online OpenWrt 25.12.6 feeds for deps).
         print("[guest] Installing dependencies and supplied APKs ...", flush=True)
-        guest.run("apk update", timeout=90)
+        guest.run(
+            "ok=0; for n in 1 2 3; do if apk update; then ok=1; break; fi; sleep 3; done; test \"$ok\" -eq 1",
+            timeout=150,
+        )
         guest.run(
             "apk add --allow-untrusted --force-non-repository "
             "/tmp/fpe-in/fpe.apk /tmp/fpe-in/luci-app-fpe.apk "
