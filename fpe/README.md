@@ -1,10 +1,8 @@
 # Flow Policy Engine
 
-`fped` embeds pinned upstream `libnDPI` directly (`c8443f9747efa204fe8673f1fae99f462267d1f5`) and enforces DSCP policy on modern Linux, including OpenWrt, using Linux conntrack identity and TC BPF/TCX (`bpf/mark.bpf.c`, `bpf/pair.bpf.c`). Legacy `nDPId` distributor ingestion, `fpe-live` collector snapshots, and FPE nftables enforcement have been retired (#171–#174, #179).
+`fped` embeds pinned upstream `libnDPI` directly (`c8443f9747efa204fe8673f1fae99f462267d1f5`) and enforces DSCP policy on modern Linux, including OpenWrt, using Linux conntrack identity and TC BPF/TCX (`bpf/mark.bpf.c`, `bpf/pair.bpf.c`). Legacy `nDPId` distributor ingestion, `fpe-live` collector snapshots, and FPE nftables enforcement have been retired.
 
 ## Build and test
-
-The [native Linux lifecycle](experimental/tc/native-lifecycle.md) covers the standalone CMake build, preflight, foreground operation, and native OpenWrt packaging.
 
 Use a C compiler, CMake, pkg-config, clang (with the BPF target), a pinned static `libnDPI` install prefix (`FPE_NDPI_ROOT`), and the `json-c`, `libmnl`, and `libbpf` development headers. Build on a workstation or in an ARM64 Linux container for the R6S.
 
@@ -15,7 +13,7 @@ cmake -S fpe -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build
 ```
 
-CMake builds `fped`, `fpe-performance`, `fpe-mark.bpf.o`, `fpe-pair.bpf.o`, and (when `-DFPE_BUILD_MARK_CT=ON`) `mark_ct.bpf.o` from `bpf/mark.bpf.c`, `bpf/mark_ct.bpf.c`, `bpf/pair.bpf.c`, `bpf/mark.h`, `bpf/early.h`, and `bpf/ct_lookup.h`. Active native tests live under `fpe/tests/` and `fpe/experimental/tc/`; retired distributor/collector/nftables fixtures are preserved under `archive/tests/`.
+CMake builds `fped`, `fpe-performance`, `fpe-mark.bpf.o`, `fpe-pair.bpf.o`, and (when `-DFPE_BUILD_MARK_CT=ON`) `mark_ct.bpf.o` from `bpf/mark.bpf.c`, `bpf/mark_ct.bpf.c`, `bpf/pair.bpf.c`, `bpf/mark.h`, `bpf/early.h`, and `bpf/ct_lookup.h`. Active native tests live under `fpe/tests/`.
 
 ## Native CLI and validation
 
@@ -28,20 +26,20 @@ Offline `--native-replay` accepts classic Ethernet PCAP 2.4 in either byte order
 fped --check-policy /etc/fpe/policy.json
 fped --check-native-profile /etc/fpe/native-profile.json
 
-# Foreground native enforcement (example; see experimental/tc/native-lifecycle.md for full options)
+# Foreground native enforcement (example; run `fped --help` for full options)
 fped --policy /etc/fpe/policy.json --wan-interface eth1 \
   --native-capture br-lan --native-capture-side lan --native-conntrack-mode standard \
   --native-workers 2 --native-fanout-object /usr/lib/bpf/fpe-pair.bpf.o \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o --conntrack-zone 0
 ```
 
-See [native-lifecycle.md](experimental/tc/native-lifecycle.md), [native-workers/enforcement.md](experimental/native-workers/enforcement.md), and [native-flow-query.md](experimental/tc/native-flow-query.md) for detailed runtime flags, CPU placement, conntrack admission modes (`standard` vs `timestamp`), and native query socket options (`--native-flow-socket`, `--native-recent-flows`, `--native-recent-ttl`).
+See [docs/fped-cli.md](../docs/fped-cli.md) and `fped --help` for detailed runtime flags, CPU placement, conntrack admission modes (`standard` vs `timestamp`), and native query socket options (`--native-flow-socket`, `--native-recent-flows`, `--native-recent-ttl`).
 
 ### Policy format and follow-up inheritance
 
 `fped` compiles FlowDSCP v2 JSON policies (`/etc/fpe/policy.json`, up to 64 rules and 512 condition nodes) with numeric priorities, optional `tags` metadata, nested `all`/`any`/`not` logic, IPv4/IPv6 `cidr` subnet matching, and `preserve` protection (`"nonzero"` or explicit DSCP codepoints checked against packet DSCP in TC BPF). Lower priority numbers match first; rules with `null` DSCP observe without marking.
 
-Follow-up DSCP inheritance (`retain` / `retain_seconds`, 1–3,600 s; configurable global default `retention_seconds`, default 15 s) keeps eligible exact wire keys provisional across conntrack DESTROY until confirmed, replaced, or expired. For SNAT, only the original LAN ingress key is retained (and withdrawn if the flow is superseded). Clean TC BPF restart handoff for confirmed decisions ([#135](https://github.com/Modest-Proposal/FPE-nDPI/issues/135)) restores eligible decisions after a clean native restart when conntrack supplies a matching birth timestamp. See the [restart handoff notes](experimental/tc/native-lifecycle.md#controlled-restart-handoff-135).
+Follow-up DSCP inheritance (`retain` / `retain_seconds`, 1–3,600 s; configurable global default `retention_seconds`, default 15 s) keeps eligible exact wire keys provisional across conntrack DESTROY until confirmed, replaced, or expired. For SNAT, only the original LAN ingress key is retained (and withdrawn if the flow is superseded). Clean TC BPF restart handoff restores eligible confirmed decisions after a clean native restart when conntrack supplies a matching birth timestamp.
 
 ## Stock OpenWrt default vs. optional enhanced capabilities
 
@@ -85,13 +83,6 @@ Install `luci-app-fpe` alongside `fpe` and open **Network → Flow Policy Engine
 - **Rules**: edits `/etc/fpe/policy.json`, validates candidates with `fped --check-policy`, and reloads running enforcement on apply. Supports numeric priorities (10-step defaults, minimal-diff direct moves), rule tags, nested logic, IPv4/IPv6 CIDR matching, read-only early-marking eligibility/shadowing cues, and flow-based rule drafting.
 - **Settings**: provides `fpe` service/boot controls, native DPI runtime settings (capture interface, capture side, conntrack admission mode, optional enhanced bidirectional early marking, worker count, ring budget, capture ring retirement timeout `2–20 ms`, CPU affinity, native query socket, on-demand evidence toggle, Recent Flows capacity/TTL), FPE-managed native `libnDPI` JSON profile (`/etc/fpe/native-profile.json`, validated with `fped --check-native-profile`), TC BPF LAN/WAN marking interface selection, native timed performance captures (`fpe-performance`), and demand-driven protocol-2 diagnostics (`SIGUSR1` on expand only).
 
-## Active packages vs. retired historical directories
-
-- **Active native packages:** `fpe/` (`fpe` APK) and `fpe/luci/` (`luci-app-fpe` APK).
-- **Retired historical / archival directories (not built or required):** `ndpid/` (retired `nDPId` distributor packaging), `archive/` (retired distributor/collector/nftables fixtures and historical records), and `luci/identifier-lookup/` (historical AppFlow/Netify LuCI overlay referenced only by `archive/appflow/`).
-- Historical records are preserved separately in [ndpid/README.md](../ndpid/README.md), [archive/README.md](../archive/README.md), [experimental/tc/README.md](experimental/tc/README.md), and the [audit index](../analysis/fpe-backend/tracker/README.md). Public release packaging and licensing remain tracked separately ([#60](https://github.com/Modest-Proposal/FPE-nDPI/issues/60), [#57](https://github.com/Modest-Proposal/FPE-nDPI/issues/57), [#175](https://github.com/Modest-Proposal/FPE-nDPI/issues/175)).
-- See [BUILD-LOG.md](BUILD-LOG.md) and [roadmap](design/next-build.md#milestone-tracker).
-
 ## Build the OpenWrt APKs
 
 Use the OpenWrt 25.12.6 `rockchip/armv8` SDK for the R6S. The staging script deterministically replaces only the owned package files and supports `fpe` and `luci-app-fpe` (`ndpid` and `ndpid-service` are retired).
@@ -122,7 +113,7 @@ make package/fpe/compile package/luci-app-fpe/compile
   apk add --allow-untrusted --force-non-repository /tmp/fpe-0.2.3-openwrt-aarch64.apk /tmp/luci-app-fpe-0.2.3-openwrt-all.apk
   ```
   Configure `fpe.main` (or use **LuCI → Network → Flow Policy Engine → Settings**), validate with `/etc/init.d/fpe check_runtime`, then run `/etc/init.d/fpe enable && /etc/init.d/fpe start`.
-- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test ([#179](https://github.com/Modest-Proposal/FPE-nDPI/issues/179), [#240](https://github.com/Modest-Proposal/FPE-nDPI/issues/240)):**
+- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test:**
   ```sh
   python3 fpe/tests/stock-qemu-layer3.py \
     --fpe-apk /path/to/fpe-0.1.0-r<N>.apk \
