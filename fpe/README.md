@@ -111,10 +111,15 @@ make package/fpe/compile package/luci-app-fpe/compile
 
 ### Clean install, upgrade, rollback, and stock QEMU verification
 
-- **Clean install on OpenWrt 25.12.6:**
+- **Signed OpenWrt 25.12 `apk` feed (recommended):**
+  ```sh
+  uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setup.sh | sh
+  ```
+  Installs the ECDSA P-256 public key (`/etc/apk/keys/fpe-feed.pem`), registers `/etc/apk/repositories.d/fpe.list` for your architecture (`/etc/apk/arch`), adds both to `/etc/sysupgrade.conf`, runs `apk update`, and installs `fpe` and `luci-app-fpe` without `--allow-untrusted`. Future upgrades use standard `apk update && apk upgrade`.
+- **Manual local APK install on OpenWrt 25.12:**
   ```sh
   apk update
-  apk add --allow-untrusted --force-non-repository /tmp/fpe-0.1.0-r<N>.apk /tmp/luci-app-fpe-0.1.0-r<M>.apk
+  apk add --allow-untrusted --force-non-repository /tmp/fpe-0.2.3-openwrt-aarch64.apk /tmp/luci-app-fpe-0.2.3-openwrt-all.apk
   ```
   Configure `fpe.main` (or use **LuCI → Network → Flow Policy Engine → Settings**), validate with `/etc/init.d/fpe check_runtime`, then run `/etc/init.d/fpe enable && /etc/init.d/fpe start`.
 - **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test ([#179](https://github.com/Modest-Proposal/FPE-nDPI/issues/179), [#240](https://github.com/Modest-Proposal/FPE-nDPI/issues/240)):**

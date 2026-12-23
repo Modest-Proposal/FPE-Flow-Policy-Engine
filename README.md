@@ -200,3 +200,14 @@ See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-insta
 FPE is actively developed in a private repository using an AI-assisted ("vibe-coded") workflow directed and reviewed by a human maintainer, and synced here as clean, verified releases. Every release is gated by automated static/ACL checks, BPF compatibility verification (`0` externs / `0` CO-RE relocations for stock builds), repeatable wire-level tests against a stock OpenWrt 25.12.6 kernel (non-BTF, no `kallsyms`, no `nf_conntrack_timestamp` in QEMU), and live router validation on a Linux/OpenWrt kernel with optional components enabled (BTF, `kallsyms`, and `nf_conntrack_timestamp`) to ensure compatibility across both tiers.
 
 Constructive bug reports (with logs/repro steps), hardware compatibility reports, and feature requests are welcome in GitHub Issues. Non-constructive criticism or drive-by complaints about development style will be closed without engagement.
+
+### Install on OpenWrt 25.12+ (`aarch64_generic`)
+
+Install from the signed `apk` v3 package feed (no `--allow-untrusted`, preserved across `sysupgrade`):
+
+```sh
+uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setup.sh | sh
+```
+
+To register the feed without installing yet, pass `--feed-only` (`... | sh -s -- --feed-only`). Manual `.apk` downloads and checksums are on the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases).
+
