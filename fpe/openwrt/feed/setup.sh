@@ -110,5 +110,6 @@ if [ "$FEED_ONLY" -eq 1 ]; then
 fi
 
 echo "Installing or upgrading fpe and luci-app-fpe..."
-apk add -u fpe luci-app-fpe
+apk add fpe luci-app-fpe
+apk upgrade fpe luci-app-fpe
 echo "Done. Configure FPE in LuCI (Network -> Flow Policy Engine) or /etc/config/fpe."
