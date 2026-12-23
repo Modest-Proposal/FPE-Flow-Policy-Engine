@@ -413,7 +413,6 @@ class QemuGuest:
 
     def run(self, command: str, timeout: float | None = None, check: bool = True) -> tuple[int, str]:
         self._cmd_id += 1
-        start_marker = f"__FPE_START_{self._cmd_id}__"
         marker = f"__FPE_DONE_{self._cmd_id}__"
         # Clear stale buffered output before sending the next command.
         while True:
@@ -428,20 +427,26 @@ class QemuGuest:
             except queue.Empty:
                 break
         self._buf = ""
-        cmd = command.strip().rstrip(";")
-        # Keep the entire wrapper on one line so TTY echo finishes before command
-        # stdout starts, preventing echoed marker text from interleaving with output.
-        payload = f"printf '\\n{start_marker}\\n'; {cmd}; printf '\\n{marker}:%d\\n' $?\n"
+        payload = f"{command}\nprintf '\\n{marker}:%d\\n' $?\n"
         self.send_raw(payload)
-        raw = self.wait_for(rf"\r?\n{re.escape(marker)}:(\d+)\r?\n", timeout=timeout)
-        m = re.search(rf"\r?\n{re.escape(marker)}:(\d+)\r?\n", raw)
+        raw = self.wait_for(rf"{re.escape(marker)}:(\d+)\r?\n", timeout=timeout)
+        m = re.search(rf"{re.escape(marker)}:(\d+)", raw)
         assert m is not None
         rc = int(m.group(1))
         body = raw[: m.start()].replace("\r\n", "\n").replace("\r", "")
-        sm = re.search(rf"(?:^|\n){re.escape(start_marker)}\n", body)
-        if sm is not None:
-            body = body[sm.end() :]
-        output = body.strip()
+        # Strip echoed command lines and leading shell prompt if present.
+        lines = body.splitlines()
+        cleaned = []
+        skipped_cmd = False
+        for line in lines:
+            if not skipped_cmd and (marker in line or command.splitlines()[0][:40] in line):
+                if marker in line:
+                    skipped_cmd = True
+                continue
+            if marker in line:
+                continue
+            cleaned.append(line)
+        output = "\n".join(cleaned).strip()
         if check and rc != 0:
             raise RuntimeError(f"Guest command failed (rc={rc}): {command}\nOutput:\n{output}")
         return rc, output
@@ -730,8 +735,10 @@ def main() -> int:
 
         # Case 4: fpe-rpc.uc readback.
         print("[case 4] Verifying fpe-rpc.uc settings and metrics readback ...", flush=True)
-        _, settings_raw = guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call settings")
-        _, metrics_raw = guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call metrics")
+        guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call settings > /tmp/rpc-settings.json")
+        guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call metrics > /tmp/rpc-metrics.json")
+        _, settings_raw = guest.run("cat /tmp/rpc-settings.json")
+        _, metrics_raw = guest.run("cat /tmp/rpc-metrics.json")
         try:
             rpc_settings = json.loads(settings_raw)
         except json.JSONDecodeError as exc:
