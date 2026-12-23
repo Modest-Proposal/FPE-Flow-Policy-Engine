@@ -335,8 +335,62 @@ start_service() {
     procd_close_instance
 }
 
+resolve_trigger_ifaces() {
+    local dev seen=' ' seen_devs=' ' ifaces='' iface l3dev devname proto matched=0 match_dev
+    for dev in $wan $tc_wan $tc_download; do
+        [ -n "$dev" ] || continue
+        case "$seen" in *" $dev "*) continue;; esac
+        seen="$seen$dev "
+        case "$dev" in
+            pppoe-?*)
+                iface="${dev#pppoe-}"
+                case "$ifaces" in *" $iface "*) ;; *) ifaces="$ifaces $iface "; seen_devs="$seen_devs$dev "; matched=1;; esac
+                ;;
+        esac
+    done
+    [ "$seen" != ' ' ] || return 0
+    if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+        for iface in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null); do
+            l3dev=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+            devname=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null || true)
+            proto=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.proto' 2>/dev/null || true)
+            # Skip DHCPv6/alias interfaces (e.g. wan6) so IPv6 prefix renewals do not bounce fped.
+            case "$proto" in dhcpv6|6in4|6to4|6rd|dslite|map) continue;; esac
+            case "$devname" in @*) continue;; esac
+            match_dev=''
+            if [ -n "$l3dev" ]; then
+                case "$seen" in *" $l3dev "*) match_dev="$l3dev";; esac
+            fi
+            if [ -z "$match_dev" ] && [ -n "$devname" ]; then
+                case "$seen" in *" $devname "*) match_dev="$devname";; esac
+            fi
+            [ -n "$match_dev" ] || continue
+            # Deduplicate per underlying netdev so multiple logical aliases do not trigger duplicate reloads.
+            case "$seen_devs" in *" $match_dev "*) continue;; esac
+            seen_devs="$seen_devs$match_dev "
+            case "$ifaces" in *" $iface "*) ;; *) ifaces="$ifaces $iface "; matched=1;; esac
+        done
+    fi
+    if [ "$matched" = 0 ] && [ -n "$wan" ] && command -v uci >/dev/null 2>&1 && uci -q get network.wan >/dev/null 2>&1; then
+        ifaces=" wan "
+    fi
+    for iface in $ifaces; do
+        printf '%s\n' "$iface"
+    done
+}
+
 service_triggers() {
+    local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
+    local native_recent_flows native_recent_ttl
+    local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
+    local iface
     procd_add_reload_trigger fpe
+    load_profile
+    [ "$enabled" = 1 ] || return 0
+    for iface in $(resolve_trigger_ifaces); do
+        procd_add_interface_trigger "interface.*.up" "$iface" /etc/init.d/fpe reload
+    done
 }
 
 reload_service() {

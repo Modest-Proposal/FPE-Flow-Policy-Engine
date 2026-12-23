@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fpe
-PKG_VERSION:=0.2.2
+PKG_VERSION:=0.2.3
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-or-later AND LGPL-3.0-or-later
 PKG_LICENSE_FILES:=LICENSE
@@ -96,11 +96,12 @@ define Build/Compile
 endef
 
 define Package/fpe/install
-	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/etc/config $(1)/usr/lib/bpf $(1)/usr/share/ucode/fpe $(1)/usr/share/fpe
+	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/init.d $(1)/etc/config $(1)/lib/upgrade/keep.d $(1)/usr/lib/bpf $(1)/usr/share/ucode/fpe $(1)/usr/share/fpe
 	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/usr/sbin/fped $(PKG_INSTALL_DIR)/usr/sbin/fpe-performance $(1)/usr/sbin/
 	$(INSTALL_DATA) ./files/ndpi-profile.uc $(1)/usr/share/ucode/fpe/
 	$(INSTALL_BIN) ./files/fpe $(1)/etc/init.d/
 	$(INSTALL_CONF) ./files/fpe.config $(1)/etc/config/fpe
+	$(INSTALL_DATA) ./files/fpe.keep $(1)/lib/upgrade/keep.d/fpe
 	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/bpf/fpe-mark.bpf.o $(1)/usr/lib/bpf/
 	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/bpf/mark_ct.bpf.o $(1)/usr/lib/bpf/
 	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/bpf/fpe-pair.bpf.o $(1)/usr/lib/bpf/

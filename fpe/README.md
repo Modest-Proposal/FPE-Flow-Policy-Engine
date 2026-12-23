@@ -64,9 +64,18 @@ The `fpe` APK provides the ARM64 `fped` and `fpe-performance` binaries, compiled
 | --- | --- |
 | `openwrt/fpe` | `/etc/init.d/fpe` |
 | `openwrt/fpe.config` | `/etc/config/fpe` |
+| `openwrt/fpe.keep` | `/lib/upgrade/keep.d/fpe` |
 | `openwrt/ndpi-profile.uc` | `/usr/share/ucode/fpe/ndpi-profile.uc` |
 
 The supplied UCI profile is disabled by default and defaults to `dpi_source='native'`, `backend='tc-bpf'`, `native_conntrack_mode='standard'`, and `early_marking='0'`. Legacy UCI keys (`dpi_source != native`, `backend != tc-bpf`, or non-empty `wan_owner`) fail preflight with actionable errors rather than being silently ignored. After editing policy or runtime settings, `/etc/init.d/fpe reload` validates the candidate before restarting. Set `fpe.main.enabled=1` to permit `/etc/init.d/fpe start` and use `/etc/init.d/fpe enable` for boot startup.
+
+### Requirements, Compatibility & `sysupgrade`
+
+- **Flow offloading must be disabled:** Set `flow_offloading=0` and `flow_offloading_hw=0` in `/etc/config/firewall`. Offloaded flows bypass Linux TC ingress and `AF_PACKET`, preventing both DPI classification and DSCP marking.
+- **Recommended shaper companion:** Use `sqm-scripts` (`layer_cake.qos` with `nowash` in `eqdisc_opts`/`iqdisc_opts`). Avoid combining FPE with QoS managers that claim/delete `ingress`/`clsact` qdiscs or overwrite DSCP via `ctinfo`/nftables (`qosify`, `qosmate`, `QoS-Ex`, `dscpclassify`).
+- **Hardware & RAM target:** Recommended for 64-bit ARM (`aarch64`) or `x86_64` routers with **256 MiB+ RAM** (~18–31 MiB RSS for 1–2 workers; Recent Flows automatically caps or disables itself under low-memory conditions).
+- **Dynamic WAN / PPPoE reconnects:** `service_triggers` registers `interface.*.up` procd reload triggers for watched WAN/PPPoE interfaces so TC BPF hooks automatically reattach after PPPoE redials or interface bounces.
+- **`sysupgrade` survival:** `/etc/config/fpe` (`conffiles`) and `/etc/fpe/` (`/lib/upgrade/keep.d/fpe`, preserving `policy.json` and any custom profiles) are automatically backed up across OpenWrt `sysupgrade`.
 
 ## LuCI (`luci-app-fpe`)
 

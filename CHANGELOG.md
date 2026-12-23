@@ -2,6 +2,13 @@
 
 All notable changes to Flow Policy Engine (`fpe` and `luci-app-fpe`) are documented in this file.
 
+## [0.2.3] — 2026-12-22
+
+### OpenWrt Packaging & Resilience
+- **`sysupgrade` policy preservation (#289):** Ship `/lib/upgrade/keep.d/fpe` (`/etc/fpe/`) in the `fpe` APK so `/etc/fpe/policy.json` and any custom `/etc/fpe/` profiles survive OpenWrt `sysupgrade` automatically alongside `/etc/config/fpe`.
+- **Dynamic WAN / PPPoE reconnect self-healing (#290):** Register `procd_add_interface_trigger "interface.*.up"` in `/etc/init.d/fpe` for watched WAN/PPPoE logical interfaces (skipping `wan6`/DHCPv6 alias churn and deduplicating per netdev) so TC BPF hooks reattach automatically after PPPoE redials or interface bounces.
+- **Community build documentation:** Documented flow-offloading requirement, recommended `sqm-scripts` (`nowash`) shaper pairing vs. conflicting QoS tools, 256 MiB+ RAM target, PPPoE reload triggers, and `sysupgrade` preservation in `fpe/README.md`.
+
 ## [0.2.2] — 2026-12-22
 
 ### Features & Improvements

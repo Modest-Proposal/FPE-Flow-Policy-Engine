@@ -1,0 +1,276 @@
+name: CI & Multi-Arch Release Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NDPI_COMMIT: c8443f9747efa204fe8673f1fae99f462267d1f5
+
+jobs:
+  changes:
+    name: Detect Changed Components
+    runs-on: ubuntu-latest
+    outputs:
+      luci: ${{ steps.filter.outputs.luci }}
+      engine: ${{ steps.filter.outputs.engine }}
+      web: ${{ steps.filter.outputs.web }}
+      components: ${{ steps.filter.outputs.components }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "luci=true" >> "$GITHUB_OUTPUT"
+            echo "engine=true" >> "$GITHUB_OUTPUT"
+            echo "web=true" >> "$GITHUB_OUTPUT"
+            echo "components=all" >> "$GITHUB_OUTPUT"
+            echo "Full build triggered (${GITHUB_EVENT_NAME} / ${GITHUB_REF})"
+            exit 0
+          fi
+
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            BASE_REF="origin/${GITHUB_BASE_REF}"
+            CHANGED="$(git diff --name-only "${BASE_REF}...HEAD")"
+          else
+            BEFORE="${{ github.event.before }}"
+            if [[ -z "${BEFORE}" ]] || [[ "${BEFORE}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              CHANGED="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
+            else
+              CHANGED="$(git diff --name-only "${BEFORE}..${GITHUB_SHA}")"
+            fi
+          fi
+
+          echo "Changed files:"
+          echo "${CHANGED}"
+
+          LUCI=false
+          ENGINE=false
+          WEB=false
+
+          while IFS= read -r file; do
+            [[ -z "${file}" ]] && continue
+            case "${file}" in
+              fpe/luci/root/www/luci-static/resources/*|fpe/web/static/luci-shim.js)
+                LUCI=true
+                WEB=true
+                ;;
+              fpe/luci/*|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs)
+                LUCI=true
+                ;;
+              fpe/web/*|fpe/dist/fpe-web.service)
+                WEB=true
+                ;;
+              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/policies/*|fpe/dist/build-linux.sh|fpe/dist/fped.service)
+                ENGINE=true
+                ;;
+              .github/workflows/ci-release.yml)
+                LUCI=true
+                ENGINE=true
+                WEB=true
+                ;;
+            esac
+          done <<< "${CHANGED}"
+
+          if [[ "${ENGINE}" == "true" && "${WEB}" == "true" ]]; then
+            COMPONENTS="all"
+          elif [[ "${ENGINE}" == "true" ]]; then
+            COMPONENTS="engine"
+          elif [[ "${WEB}" == "true" ]]; then
+            COMPONENTS="web"
+          else
+            COMPONENTS="none"
+          fi
+
+          echo "luci=${LUCI}" >> "$GITHUB_OUTPUT"
+          echo "engine=${ENGINE}" >> "$GITHUB_OUTPUT"
+          echo "web=${WEB}" >> "$GITHUB_OUTPUT"
+          echo "components=${COMPONENTS}" >> "$GITHUB_OUTPUT"
+          echo "Plan: luci=${LUCI} engine=${ENGINE} web=${WEB} components=${COMPONENTS}"
+
+  luci-checks:
+    name: LuCI JS, ACL & Unit Tests
+    needs: [changes]
+    if: ${{ needs.changes.outputs.luci == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate LuCI menu JSON, JS syntax, ACL scope, and unit suites
+        run: |
+          python3 -m json.tool fpe/luci/root/usr/share/luci/menu.d/luci-app-fpe.json > /dev/null
+          for f in $(find fpe/luci/root/www/luci-static/resources -name '*.js' | sort) fpe/web/static/luci-shim.js; do
+            node --check "$f"
+          done
+          python3 fpe/tests/luci-acl-scope.py
+          for t in luci-polish-unit.cjs ruleaudit.cjs rule-priorities-unit.cjs evidence-module.cjs ordered-preview.cjs fpe-web-shim.cjs; do
+            node "fpe/tests/$t"
+          done
+
+  linux-aarch64:
+    name: Linux aarch64 (${{ needs.changes.outputs.components }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.components != 'none' }}
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (engine/all)
+        if: ${{ needs.changes.outputs.engine == 'true' }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf automake build-essential ca-certificates clang cmake curl dpkg-dev \
+            gawk git golang-go libbpf-dev libjson-c-dev libmnl-dev libtool pkg-config python3
+
+      - name: Install build dependencies (web only)
+        if: ${{ needs.changes.outputs.engine != 'true' && needs.changes.outputs.web == 'true' }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates dpkg-dev gawk git golang-go
+
+      - name: Cache pinned static libnDPI
+        if: ${{ needs.changes.outputs.engine == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: .ndpi-cache
+          key: ndpi-bookworm-aarch64-${{ env.NDPI_COMMIT }}
+
+      - name: Build, smoke-test, and package FPE (aarch64)
+        shell: bash
+        env:
+          FPE_SOURCE_REVISION: ${{ github.sha }}
+          FPE_REQUIRE_WEB: ${{ needs.changes.outputs.web == 'true' && '1' || '0' }}
+          FPE_BUILD_COMPONENTS: ${{ needs.changes.outputs.components }}
+        run: |
+          export FPE_NDPI_ROOT="${PWD}/.ndpi-cache"
+          export FPE_OUT_DIR="${PWD}/dist-out"
+          FPE_VER="$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' fpe/openwrt/Makefile)"
+          WEB_VER="$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' fpe/luci/Makefile)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            export FPE_BUILD_VERSION="${GITHUB_REF_NAME#v}"
+            export FPE_WEB_VERSION="${WEB_VER}"
+          else
+            export FPE_BUILD_VERSION="${FPE_VER}-dev.${GITHUB_SHA::7}"
+            export FPE_WEB_VERSION="${WEB_VER}-dev.${GITHUB_SHA::7}"
+          fi
+          bash fpe/dist/build-linux.sh
+
+      - name: Upload Linux aarch64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpe-linux-aarch64
+          path: dist-out/*
+          retention-days: 14
+
+  linux-x86_64:
+    name: Linux x86_64 (${{ needs.changes.outputs.components }}, public only)
+    needs: [changes]
+    if: ${{ !github.event.repository.private && needs.changes.outputs.components != 'none' }}
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (engine/all)
+        if: ${{ needs.changes.outputs.engine == 'true' }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            autoconf automake build-essential ca-certificates clang cmake curl dpkg-dev \
+            gawk git golang-go libbpf-dev libjson-c-dev libmnl-dev libtool pkg-config python3
+
+      - name: Install build dependencies (web only)
+        if: ${{ needs.changes.outputs.engine != 'true' && needs.changes.outputs.web == 'true' }}
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates dpkg-dev gawk git golang-go
+
+      - name: Cache pinned static libnDPI
+        if: ${{ needs.changes.outputs.engine == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: .ndpi-cache
+          key: ndpi-bookworm-x86_64-${{ env.NDPI_COMMIT }}
+
+      - name: Build, smoke-test, and package FPE (x86_64)
+        shell: bash
+        env:
+          FPE_SOURCE_REVISION: ${{ github.sha }}
+          FPE_REQUIRE_WEB: ${{ needs.changes.outputs.web == 'true' && '1' || '0' }}
+          FPE_BUILD_COMPONENTS: ${{ needs.changes.outputs.components }}
+        run: |
+          export FPE_NDPI_ROOT="${PWD}/.ndpi-cache"
+          export FPE_OUT_DIR="${PWD}/dist-out"
+          FPE_VER="$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' fpe/openwrt/Makefile)"
+          WEB_VER="$(awk -F':=' '/^PKG_VERSION:=/{print $2; exit}' fpe/luci/Makefile)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            export FPE_BUILD_VERSION="${GITHUB_REF_NAME#v}"
+            export FPE_WEB_VERSION="${WEB_VER}"
+          else
+            export FPE_BUILD_VERSION="${FPE_VER}-dev.${GITHUB_SHA::7}"
+            export FPE_WEB_VERSION="${WEB_VER}-dev.${GITHUB_SHA::7}"
+          fi
+          bash fpe/dist/build-linux.sh
+
+      - name: Upload Linux x86_64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpe-linux-x86_64
+          path: dist-out/*
+          retention-days: 14
+
+  release:
+    name: Publish Release Assets
+    needs: [luci-checks, linux-aarch64, linux-x86_64]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.luci-checks.result == 'success' && needs.linux-aarch64.result == 'success' && (needs.linux-x86_64.result == 'success' || needs.linux-x86_64.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          cd release-artifacts
+          cat SHA256SUMS-*.txt | sort -u > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          cat SHA256SUMS.txt
+
+      - name: Attach artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release-artifacts/* --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${GITHUB_REF_NAME}" release-artifacts/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi

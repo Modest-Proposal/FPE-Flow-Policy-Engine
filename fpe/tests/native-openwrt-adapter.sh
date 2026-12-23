@@ -232,4 +232,51 @@ for bad_ret in 0 3601 abc -5 ''; do
 done
 unset cfg_retention_seconds
 
-echo 'Native-only launch, retired-mode rejection, capability gating, candidate preflight, conntrack/early_marking flags, retention_seconds and saved parallel settings passed.'
+# service_triggers registers reload trigger plus interface.*.up triggers for watched WAN/PPPoE devices.
+procd_add_reload_trigger() { printf 'reload_trigger %s\n' "$*" >> "$trace"; }
+procd_add_interface_trigger() { printf 'iface_trigger %s\n' "$*" >> "$trace"; }
+
+: > "$trace"
+cfg_enabled=1
+cfg_wan=pppoe-wan
+cfg_tc_wan=pppoe-wan
+cfg_tc_upload=br-lan
+cfg_native_capture=br-lan
+service_triggers
+grep -q '^reload_trigger fpe$' "$trace"
+grep -q '^iface_trigger interface\.\*\.up wan /etc/init\.d/fpe reload$' "$trace"
+
+: > "$trace"
+cfg_enabled=0
+service_triggers
+grep -q '^reload_trigger fpe$' "$trace"
+! grep -q '^iface_trigger ' "$trace"
+
+# ubus-backed resolution skips dhcpv6 (wan6) and empty-device entries while matching primary WAN.
+ubus() {
+    case "$2:$3" in
+        network.interface:dump) printf 'wan\nwan6\nguest\n';;
+        network.interface.wan:status) printf 'eth1|eth1|dhcp\n';;
+        network.interface.wan6:status) printf 'eth1|eth1|dhcpv6\n';;
+        network.interface.guest:status) printf '||static\n';;
+    esac
+}
+jsonfilter() {
+    case "$2" in
+        '@.interface[*].interface') cat;;
+        '@.l3_device') cut -d'|' -f1;;
+        '@.device') cut -d'|' -f2;;
+        '@.proto') cut -d'|' -f3;;
+    esac
+}
+: > "$trace"
+cfg_enabled=1
+cfg_wan=eth1
+cfg_tc_wan=eth1
+service_triggers
+grep -q '^iface_trigger interface\.\*\.up wan /etc/init\.d/fpe reload$' "$trace"
+! grep -q 'wan6' "$trace"
+! grep -q 'guest' "$trace"
+unset -f ubus jsonfilter
+
+echo 'Native-only launch, retired-mode rejection, capability gating, candidate preflight, conntrack/early_marking flags, retention_seconds, service_triggers and saved parallel settings passed.'
