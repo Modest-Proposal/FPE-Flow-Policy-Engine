@@ -118,4 +118,31 @@ static __always_inline enum ct_lookup_result lookup_original(
     return result;
 }
 
+/* Verify that a cached live decision still maps to a confirmed, non-dying
+ * conntrack entry before applying it, closing the DESTROY-to-reuse race (#13). */
+static __always_inline int ct_decision_alive(struct __sk_buff *skb, const struct flow_key *wire)
+{
+    struct bpf_sock_tuple tuple = {};
+    struct bpf_ct_opts opts = { .netns_id = -1, .l4proto = wire->protocol };
+    struct nf_conn *ct;
+    if (wire->family == 6) {
+        __builtin_memcpy(tuple.ipv6.saddr, wire->source, 16);
+        __builtin_memcpy(tuple.ipv6.daddr, wire->destination, 16);
+        __builtin_memcpy(&tuple.ipv6.sport, wire->ports, 2);
+        __builtin_memcpy(&tuple.ipv6.dport, wire->ports + 2, 2);
+        ct = bpf_skb_ct_lookup(skb, &tuple, sizeof(tuple.ipv6), &opts, sizeof(opts));
+    } else {
+        __builtin_memcpy(&tuple.ipv4.saddr, wire->source, sizeof(tuple.ipv4.saddr));
+        __builtin_memcpy(&tuple.ipv4.daddr, wire->destination, sizeof(tuple.ipv4.daddr));
+        __builtin_memcpy(&tuple.ipv4.sport, wire->ports, sizeof(tuple.ipv4.sport));
+        __builtin_memcpy(&tuple.ipv4.dport, wire->ports + 2, sizeof(tuple.ipv4.dport));
+        ct = bpf_skb_ct_lookup(skb, &tuple, sizeof(tuple.ipv4), &opts, sizeof(opts));
+    }
+    if (!ct)
+        return 0;
+    unsigned long status = ct->status;
+    bpf_ct_release(ct);
+    return (status & (IPS_CONFIRMED | IPS_DYING | IPS_TEMPLATE | IPS_EXPECTED)) == IPS_CONFIRMED;
+}
+
 #endif

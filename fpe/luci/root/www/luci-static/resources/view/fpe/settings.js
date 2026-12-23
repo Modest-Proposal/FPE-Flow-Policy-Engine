@@ -146,23 +146,50 @@ function runtimePanel(runtime, refresh) {
 		return { cpu, field: label(_('Worker %s CPUs').format(index + 1), cpu) };
 	});
 	const affinity = E('div', { class: 'fpe-settings-fields' }, owners.map(owner => owner.field));
+	const ringBlocksField = label(_('Total capture ring blocks'), ring,
+		_('Shared budget across workers. Each block is 128 KiB. Leave blank for the runtime default.'));
+	const ringRetireField = label(_('Capture ring retirement timeout (ms)'), ringRetire,
+		_('Requested TPACKET_V3 block retirement timeout (2–20 ms; default 20 ms). Lower values can reduce sparse-flow DPI wait but increase worker CPU under steady traffic.'));
+	const cpuListHint = E('p', { class: 'fpe-annotation', style: 'margin-top:.65rem' },
+		_('Use Linux CPU lists such as 0,2-3. Leave blank to inherit allowed CPUs.'));
+	const parallelTuning = E('div', { class: 'fpe-settings-fields' }, [ringBlocksField, ringRetireField]);
 	const parallelFields = E('section', { class: 'fpe-settings-group' }, [
 		E('h4', {}, _('Parallel capture')),
-		label(_('Total capture ring blocks'), ring,
-			_('Shared budget across workers. Each block is 128 KiB. Leave blank for the runtime default.')),
-		label(_('Capture ring retirement timeout (ms)'), ringRetire,
-			_('Requested TPACKET_V3 block retirement timeout (2–20 ms; default 20 ms). Lower values can reduce sparse-flow DPI wait but increase worker CPU under steady traffic. Coarse tick quantization depends on kernel HZ and timer implementation; sub-10 ms benefits are possible on finer-tick or Linux 6.18+ hrtimer kernels, with no guaranteed verdict deadline.')),
-		E('p', { class: 'fpe-annotation' }, _('Use Linux CPU lists such as 0,2-3. Leave a worker blank to inherit its allowed CPUs.')),
+		E('div', { class: 'fpe-settings-fields' }, [
+			label(_('Native capture workers'), workers),
+			label(_('Writer CPUs'), writer, _('With one worker, writer and capture share this CPU list.'))
+		]),
+		parallelTuning,
+		cpuListHint,
 		affinity
 	]);
+	const strictWash = input('checkbox');
+	strictWash.checked = configured.strict_wash === '1';
 	const earlyMarking = input('checkbox');
 	earlyMarking.checked = configured.early_marking === '1';
+	const earlyMarkingField = E('div', { class: 'fpe-settings-field' }, [
+		label(_('Early bidirectional marking (enhanced WAN replies)'), earlyMarking,
+			_('Marks eligible static/header WAN replies on packet 1 on BTF + kallsyms kernels (falls back to stock TCX otherwise).')),
+		E('details', { class: 'fpe-early-disclosure' }, [
+			E('summary', {}, _('Eligible rule criteria & scope')),
+			E('p', { class: 'fpe-annotation' },
+				_('Applies only to flat, positive static/header Mark rules (exact device MAC, exact or CIDR local_ip, optionally with exact or CIDR other_ip, ip_family, ip_protocol, and exact or ranged local_port/other_port via eq/ge/le/gt/lt) — not DPI, hostname, or negated rules; an earlier DPI or overlapping rule can shadow a lower static rule. Stock mode already marks eligible LAN uploads on packet 1 before CAKE; enabling this option adds confirmed IPv4 SNAT and routed IPv6 WAN replies.'))
+		])
+	]);
 	const query = input('checkbox');
 	query.checked = configured.native_flow_query === '1';
 	const evidenceOpt = input('checkbox');
 	evidenceOpt.checked = configured.native_evidence === '1';
 	evidenceOpt.disabled = !runtime.evidence_supported;
-	const recentFlows = input('number', configured.native_recent_flows ?? '0', { min: 0, max: 512, step: 1 });
+	const recentFlows = input('number', configured.native_recent_flows ?? '256', { min: 0, max: 512, step: 1 });
+	const recentFallback = effective?.recent_fallback || '';
+	const recentFallbackText = recentFallback === 'low_memory_disabled' ?
+		_('Warning: Native Recent Flows was automatically disabled at startup because available router memory was below 24 MiB. Active Flows continue normally.') :
+		recentFallback === 'low_memory_oom' ?
+		_('Warning: Native Recent Flows was disabled at runtime because buffer allocation failed due to low memory. Active Flows continue normally.') :
+		recentFallback === 'low_memory_capped' ?
+		_('Warning: Native Recent Flows was automatically reduced to %s flows due to limited router memory.').format(String(effective?.recent_flows ?? 64)) :
+		'';
 	const recentTtl = input('number', configured.native_recent_ttl ?? '300', { min: 0, max: 3600, step: 1 });
 	const workerTotal = () => Number(workers.value);
 	const nativeFields = E('div', { class: 'fpe-settings-groups' }, [
@@ -171,22 +198,22 @@ function runtimePanel(runtime, refresh) {
 			E('div', { class: 'fpe-settings-fields' }, [capture.node,
 				label(_('Capture side'), side),
 				label(_('Conntrack admission mode'), conntrackMode, conntrackHint),
-				label(_('Early bidirectional marking (enhanced WAN replies)'), earlyMarking,
-					_('Applies only to flat, positive static/header Mark rules (exact device MAC, exact or CIDR subnet local_ip, optionally with exact or CIDR other_ip, ip_family, ip_protocol, and exact or ranged local_port/other_port via eq/ge/le/gt/lt) — not DPI, hostname, or negated rules; an earlier DPI or overlapping rule can shadow a lower static rule. Stock mode already marks eligible static/header LAN uploads on packet 1 before CAKE; enabling this enhanced option adds confirmed IPv4 SNAT and routed IPv6 WAN replies on packet 1 on BTF + kallsyms kernels (otherwise falls back to stock TCX).')),
-				label(_('Native capture workers'), workers),
-				label(_('Writer CPUs'), writer, _('Leave blank to inherit. With one worker, the writer and capture share this CPU list.'))]),
+				earlyMarkingField,
+				label(_('Wash unregistered DSCP marks (Strict FPE registry)'), strictWash,
+					_('Clear unregistered marks to CS0 before shaping in both directions. Active Observe rules are exclusions. Keep SQM/CAKE wash off. When disabled, FPE loads a marker with no wash checks.'))]),
 			E('p', { class: 'fpe-annotation' }, profile ?
 				_('Native DPI profile: %s').format(profile) : _('Native DPI uses the built-in profile defaults.'))
 		]),
 		parallelFields,
 		E('section', { class: 'fpe-settings-group' }, [
 			E('h4', {}, _('Live Flows data')),
+			...(recentFallbackText ? [E('p', { role: 'status', class: 'fpe-annotation', style: 'color:#d97706;font-weight:600' }, recentFallbackText)] : []),
 			E('div', { class: 'fpe-settings-fields' }, [
 				label(_('Enable native query socket'), query, socket),
 				label(_('Enable on-demand native evidence recording'), evidenceOpt,
 					_('Allows bounded Start/Stop/Download evidence captures in router RAM without restarting FPE later, independently of Live Flows queries. Keeps one dormant control thread sleeping when idle.')),
 				label(_('Native Recent Flows capacity (0 disables)'), recentFlows,
-					_('Bounded total ended-flow snapshots across workers (0–512). Active only when the native query socket is enabled; saved value is preserved if queries are turned off. Changing runtime settings restarts FPE and clears in-memory history.')),
+					_('Bounded total ended-flow snapshots across workers (0–512; default 256). Active when the native query socket is enabled; automatically capped or disabled if router memory is low. Saved value is preserved if queries are turned off. Changing runtime settings restarts FPE and clears in-memory history.')),
 				label(_('Native Recent Flows max age (seconds)'), recentTtl,
 					_('Hide ended snapshots older than this age on query (0–3600; 0 keeps until capacity overwrites).'))
 			])
@@ -203,6 +230,7 @@ function runtimePanel(runtime, refresh) {
 			native_capture: capture.value(),
 			native_capture_side: side.value,
 			native_conntrack_mode: conntrackMode.value,
+			strict_wash: strictWash.checked ? '1' : '0',
 			early_marking: earlyMarking.checked ? '1' : '0',
 			native_workers: workers.value,
 			native_writer_cpus: writer.value.trim(),
@@ -233,11 +261,14 @@ function runtimePanel(runtime, refresh) {
 	}, { class: 'cbi-button cbi-button-apply' });
 	function sync() {
 		nativeFields.hidden = !canUseNative;
-		parallelFields.hidden = !parallel || workerTotal() < 2;
-		ring.disabled = parallelFields.hidden;
-		ringRetire.disabled = parallelFields.hidden;
+		const multiWorker = parallel && workerTotal() >= 2;
+		parallelTuning.hidden = !multiWorker;
+		cpuListHint.hidden = !multiWorker;
+		affinity.hidden = !multiWorker;
+		ring.disabled = !multiWorker;
+		ringRetire.disabled = !multiWorker;
 		for (const [index, owner] of owners.entries())
-			owner.field.hidden = index >= workerTotal();
+			owner.field.hidden = !multiWorker || index >= workerTotal();
 		recentFlows.disabled = !query.checked;
 		recentTtl.disabled = !query.checked || Number(recentFlows.value || '0') === 0;
 		save.disabled = applying || !supported || !canUseNative || workerTotal() > (parallel ? 8 : 1);
@@ -251,26 +282,26 @@ function runtimePanel(runtime, refresh) {
 	const sourceNote = runningSource === 'unknown' ? ' — ' + _('Live runtime status is missing or stale; running source cannot be verified.') : '';
 	const timerProvenanceLabel = kind => kind === 'hrtimer_expected' ? _('hrtimer expected (Linux 6.18+)') :
 		kind === 'jiffies_expected' ? _('jiffies timer expected (tick quantization depends on kernel HZ)') : _('unknown');
-	const retireStatus = effective => {
+	const kv = (term, val) => E('div', {}, [E('dt', {}, term), E('dd', {}, val)]);
+	const retireEntries = effective => {
 		if (!('ring_retire_ms' in effective))
-			return [E('p', {}, _('Capture ring retirement: Unknown (not reported by this running FPE build)'))];
+			return [kv(_('Capture ring retirement'), _('Unknown (not reported)'))];
 		if (effective.ring_retire_ms === null) {
 			const savedNote = configured.native_ring_retire_ms ?
 				_(' · saved %s ms (inactive)').format(configured.native_ring_retire_ms) : '';
-			return [E('p', {}, _('Parallel ring tuning: N/A (single worker)') + savedNote)];
+			return [kv(_('Parallel ring tuning'), _('N/A (single worker)') + savedNote)];
 		}
 		const savedText = configured.native_ring_retire_ms || _('default (20)');
-		const lines = [
-			E('p', {}, _('Capture ring retirement: saved %s ms · applied %s ms (TPACKET_V3 timeout; not guaranteed verdict latency)').format(
-				savedText, effective.ring_retire_ms))
+		const entries = [
+			kv(_('Capture ring retirement'), _('saved %s ms · applied %s ms').format(savedText, effective.ring_retire_ms))
 		];
 		if (effective.ring_quiet_guard_ms != null)
-			lines.push(E('p', {}, _('Recovery/quiet guard: %s ms · Pending/recovery poll: %s ms · Clock fence: %s ms').format(
+			entries.push(kv(_('Guard / poll / clock fence'), _('%s ms / %s ms / %s ms').format(
 				effective.ring_quiet_guard_ms, effective.ring_recovery_poll_ms ?? 20, effective.ring_clock_guard_ms ?? 50)));
 		if (effective.kernel_release || effective.ring_retire_timer)
-			lines.push(E('p', {}, _('Kernel: %s · AF_PACKET timer provenance: %s').format(
+			entries.push(kv(_('Kernel & timer'), _('%s · %s').format(
 				effective.kernel_release || _('unknown'), timerProvenanceLabel(effective.ring_retire_timer))));
-		return lines;
+		return entries;
 	};
 	const mode = effective?.conntrack_effective_mode || effective?.conntrack_mode;
 	const present = value => value ? _('present') : _('unavailable');
@@ -286,13 +317,13 @@ function runtimePanel(runtime, refresh) {
 	const markingMode = runtime.marking?.mode ?? effective?.marking_mode ?? null;
 	const earlyRules = runtime.marking?.early_rules;
 	const earlyReason = runtime.marking?.early_reason;
-	const markingStatus = () => {
+	const markingEntries = () => {
 		if (!markingMode)
 			return [];
 		if (markingMode === 'early') {
 			const countText = Number.isInteger(earlyRules) ?
-				_(' (bidirectional active · compiled rows: %s)').format(earlyRules) : _(' (bidirectional active)');
-			return [E('p', {}, _('Effective marking mode: early IPv4 and IPv6%s').format(countText))];
+				_('early IPv4/IPv6 (bidirectional · %s rows)').format(earlyRules) : _('early IPv4/IPv6 (bidirectional)');
+			return [kv(_('Effective marking mode'), countText)];
 		}
 		const stockRows = Number.isInteger(earlyRules) && earlyRules > 0 ?
 			_('LAN-upload early rows: %s').format(earlyRules) : '';
@@ -300,7 +331,7 @@ function runtimePanel(runtime, refresh) {
 			_('enhanced replies blocked: %s').format(earlyReasonLabel(earlyReason)) :
 			_('enhanced replies disabled');
 		const detail = stockRows ? '%s · %s'.format(stockRows, replyState) : replyState;
-		return [E('p', {}, _('Effective marking mode: stock (%s)').format(detail))];
+		return [kv(_('Effective marking mode'), _('stock (%s)').format(detail))];
 	};
 	const conntrackStateNote = mode === 'timestamp' ?
 		_(' (active · timestamps and accounting enabled)') :
@@ -308,23 +339,28 @@ function runtimePanel(runtime, refresh) {
 			_(' (timestamp-assisted blocked: timestamps %s, accounting %s)').format(
 				stateLabel(runtime.conntrack_timestamp_state), stateLabel(runtime.conntrack_acct_state)) :
 			_(' (timestamp-assisted available)');
-	const status = effective ? [
-		E('p', {}, _('%s configured workers · %s effective · %s effective ring blocks').format(
+	const status = effective ? [E('dl', { class: 'fpe-effective-grid' }, [
+		kv(_('Workers & ring blocks'), _('%s configured · %s effective · %s blocks').format(
 			effective.configured_workers, effective.effective_workers, effective.ring_blocks)),
-		...retireStatus(effective),
-		...markingStatus(),
-		...(mode ? [E('p', {}, _('Configured conntrack mode: %s · Effective: %s%s').format(
+		...retireEntries(effective),
+		...markingEntries(),
+		...(runtime.marking?.strict_wash == null ? [] : [kv(_('Strict DSCP wash'), runtime.marking.strict_wash ?
+			_('Active') : _('Off'))]),
+		...(mode ? [kv(_('Conntrack admission'), _('%s configured · %s effective%s').format(
 			savedConntrackMode || _('default'), mode, conntrackStateNote))] : []),
 		...('btf_vmlinux' in effective ? [
-			E('p', {}, _('Kernel BTF: %s · Conntrack BTF: %s · Kallsyms: %s').format(
+			kv(_('Kernel capabilities'), _('BTF %s · CT BTF %s · Kallsyms %s').format(
 				present(effective.btf_vmlinux), present(effective.btf_nf_conntrack), present(effective.kallsyms_available)))
 		] : []),
-		...('evidence_enabled' in effective ? [E('p', {}, _('Native evidence recording: %s').format(
-			effective.evidence_enabled ? _('Enabled') : _('Disabled')))] : []),
-		E('p', {}, _('Writer effective CPUs: %s').format(cpuMask(effective.writer || {}))),
+		...('evidence_enabled' in effective ? [kv(_('Native evidence recording'),
+			effective.evidence_enabled ? _('Enabled') : _('Disabled'))] : []),
+		...('recent_flows' in effective ? [kv(_('Recent Flows'),
+			(effective.recent_flows > 0 ? _('%s flows · %s s TTL').format(effective.recent_flows, effective.recent_ttl ?? 0) : _('Disabled')) +
+			(effective.recent_fallback ? ' (' + effective.recent_fallback + ')' : ''))] : []),
+		kv(_('Writer effective CPUs'), cpuMask(effective.writer || {})),
 		...(effective.owners || []).map(owner =>
-			E('div', {}, _('Worker %s effective CPUs: %s').format(Number(owner.worker) + 1, cpuMask(owner))))
-	] : [E('p', { class: 'fpe-annotation' }, _('No current native startup status.'))];
+			kv(_('Worker %s effective CPUs').format(Number(owner.worker) + 1), cpuMask(owner)))
+	])] : [E('p', { class: 'fpe-annotation' }, _('No current native startup status.'))];
 	return preferences.rememberSection('settings', 'native-runtime', E('details',
 		{ class: 'fpe-card fpe-section fpe-settings-panel fpe-runtime-panel' }, [
 			E('summary', {}, _('FPE DPI runtime')),
@@ -354,13 +390,19 @@ function nativeProfilePanel(runtime, refresh) {
 		unselected_file: _('Unselected file present at managed path: %s').format(state.managed_path)
 	};
 	const core = state.core || {};
-	const fmtValue = item => !item ? _('Unavailable') :
-		!item.valid ? _('Unverifiable (invalid value)') :
-			item.configured != null ? _('%s (configured)').format(item.configured) :
-				_('%s (default)').format(item.predicted ?? item.defaultValue);
+	const fmtValue = (item, isGuess = false) => {
+		if (!item) return _('Unavailable');
+		if (!item.valid) {
+			if (isGuess && item.configured != null && /^[0-3]$/.test(String(item.configured).trim()))
+				return _('0x%s (configured)').format(String(item.configured).trim());
+			return _('Unverifiable (invalid value)');
+		}
+		return item.configured != null ? _('%s (configured)').format(item.configured) :
+			_('%s (default)').format(item.predicted ?? item.defaultValue);
+	};
 	const readout = E('dl', { class: 'fpe-settings-readout' }, [
 		E('div', {}, [E('dt', {}, _('Predicted First Packet Classification')), E('dd', {}, fmtValue(core.fpc))]),
-		E('div', {}, [E('dt', {}, _('Predicted guess on give-up')), E('dd', {}, fmtValue(core.guess_on_giveup))]),
+		E('div', {}, [E('dt', {}, _('Predicted guess on give-up')), E('dd', {}, fmtValue(core.guess_on_giveup, true))]),
 		E('div', {}, [E('dt', {}, _('Predicted native library packet budget')),
 			E('dd', {}, core.packets_limit?.valid && core.packets_limit?.predicted === '0' ?
 				_('Unlimited (0)') : fmtValue(core.packets_limit))])
@@ -533,13 +575,12 @@ function advancedSettings(state, { native = false } = {}) {
 		}
 	});
 	const introText = native ?
-		_('Pinned native libnDPI catalog. Write-only wildcard risk flags (flow_risk.all.info) remain outside managed profiles. The #83 combined trial emitted 46.4% fewer detection updates with hostname/risk differences.') :
-		_('Supported build: %s. The #83 combined trial emitted 46.4% fewer detection updates and 4.1% fewer framed bytes. Producer CPU savings were within measurement noise. The trials changed hostname or risk results. These are group measurements.').format(state.version);
+		_('Pinned native libnDPI option catalog. Write-only wildcard risk flags (flow_risk.all.info) remain outside managed profiles. Disabling metadata options can change hostname, TLS, or risk-based rule matches.') :
+		_('Supported build: %s. Disabling optional metadata can change hostname or risk-based rule matches.').format(state.version);
 	const node = E('details', { class: 'fpe-settings-advanced' }, [
 		E('summary', {}, native ? _('Advanced native libnDPI options') : _('Advanced nDPI and nDPId options')),
 		...(state.available ? [
-			E('p', {}, [introText, ' ',
-				E('a', { href: state.measured, target: '_blank', rel: 'noopener noreferrer' }, _('Read the replay results'))]),
+			E('p', { class: 'fpe-annotation' }, introText),
 			search, ...sections.map(section => section.node), ...(fields.size ? [warning] : [])
 		] : [E('p', {}, _('Advanced values are unavailable for this build or native profile.'))])
 	]);
@@ -666,9 +707,9 @@ return view.extend({
 				this.refreshMetrics?.();
 		});
 		const root = E('div', { class: 'fpe-ui fpe-settings' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=36') }),
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=36') }),
-			E('h2', {}, _('FPE settings')), workspace.navigation('settings'), settingsDefaults, this.performancePanel, this.body
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=38') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=37') }),
+			E('h2', {}, _('FPE Settings')), workspace.navigation('settings'), settingsDefaults, this.performancePanel, this.body
 		]);
 		preferences.applyUiState?.(root);
 		return root;
@@ -701,16 +742,19 @@ return view.extend({
 					service.boot ? action('disable', _('Disable at boot')) : action('enable', _('Enable at boot'))])
 			]);
 		};
-		const tuningDefaults = { flow_limit: '8192', mark_ttl: '300' };
+		const tuningDefaults = { flow_limit: '8192', mark_ttl: '300', retention_seconds: '15' };
 		const form = (name, title, fields, { intro = [], groups = [], advanced = [], advancedTitle = _('Advanced settings'), notes = [], hint } = {}) => {
 			const names = Object.keys(fields);
 			const tuning = names.filter(key => key in tuningDefaults);
-			const renderFields = keys => E('div', { class: 'fpe-settings-fields' }, keys.map(key => {
-				const field = fields[key][1];
-				return field.tagName === 'FIELDSET' || field.type === 'hidden' ? field : label(...fields[key]);
-			}));
+			const renderFields = keys => {
+				const hasFieldset = keys.some(key => fields[key][1].tagName === 'FIELDSET');
+				return E('div', { class: 'fpe-settings-fields' + (hasFieldset ? ' fpe-marking-pair' : '') }, keys.map(key => {
+					const field = fields[key][1];
+					return field.tagName === 'FIELDSET' || field.type === 'hidden' ? field : label(...fields[key]);
+				}));
+			};
 			const advancedFields = advanced.filter(key => key in fields);
-			const advancedSection = advancedFields.length || notes.length ? E('details', { class: 'fpe-settings-advanced' }, [
+			const advancedSection = advancedFields.length || notes.length ? E('details', { class: 'fpe-settings-advanced fpe-advanced-only' }, [
 				E('summary', {}, advancedTitle),
 				...notes,
 				...(advancedFields.length ? [renderFields(advancedFields)] : [])
@@ -725,6 +769,8 @@ return view.extend({
 				const values = {};
 				for (const key of names) {
 					const field = fields[key][1];
+					if (key === 'retention_seconds' && field.disabled)
+						continue;
 					if (!field.checkValidity()) {
 						if (advancedFields.includes(key))
 							advancedSection.open = true;
@@ -797,7 +843,7 @@ return view.extend({
 			const section = nativeHealth(sample, true);
 			nativeDetails.replaceChildren(...(section ? [section] : []));
 		};
-		const diagnostics = settings.state.fpe.limits ? E('details', { class: 'fpe-settings-advanced' }, [
+		const diagnostics = settings.state.fpe.limits ? E('details', { class: 'fpe-card fpe-section fpe-settings-panel fpe-settings-advanced' }, [
 			E('summary', {}, _('Enforcement diagnostics')), metrics, nativeDetails, tcDetails
 		]) : null;
 		const diagnosticsVisible = () => !!diagnostics?.isConnected && diagnostics.open && !document.hidden;
@@ -825,6 +871,7 @@ return view.extend({
 				const hooks = {ingress: _('ingress'), egress: _('egress')};
 				const states = {attached: _('Attached'), missing: _('Device missing'), failed: _('Attach failed')};
 				const packetLabels = {
+					washed: _('Washed to CS0 (unregistered)'),
 					rewritten: _('Rewritten'), unchanged: _('Already correct'), preserved: _('Protected DSCP'),
 					map_misses: _('No matching decision'), expired: _('Expired decision'), observed: _('Observe only'),
 					parser_skips: _('Parser skips, including non-IP and unsupported packets'),
@@ -878,15 +925,20 @@ return view.extend({
 				control.disabled = false;
 			}
 		}, extraClass ? { class: 'cbi-button ' + extraClass } : {});
-		const runInfo = runtime?.running || {};
+		const effInfo = runtime?.effective || {};
+		const markInfo = runtime?.marking || runtime?.tc_bpf || {};
 		const cfgInfo = runtime?.configured || {};
-		const markMode = runInfo.marking_mode === 'early' ? _('Early bidirectional') :
-			runInfo.marking_mode === 'stock' ? _('Stock TCX') :
+		const effMarkMode = markInfo.mode || effInfo.marking_mode || markInfo.marking_mode || '';
+		const markMode = effMarkMode === 'early' ? _('Early bidirectional') :
+			effMarkMode === 'stock' ? _('Stock TCX') :
 			cfgInfo.early_marking === '1' ? _('Early (configured)') : _('Stock TCX');
-		const markSub = runInfo.early_rules > 0 ? _(' (%d rules)').format(runInfo.early_rules) :
-			runInfo.early_reason && runInfo.early_reason !== 'disabled' ? ' · ' + runInfo.early_reason : '';
-		const ctMode = runInfo.conntrack_effective_mode === 'timestamp' ? _('Timestamp-assisted') :
-			runInfo.conntrack_effective_mode === 'standard' ? _('Standard') :
+		const earlyCount = Number.isInteger(markInfo.early_rules) ? markInfo.early_rules : 0;
+		const earlyWhy = markInfo.early_reason;
+		const markSub = earlyCount > 0 ? _(' (%d rules)').format(earlyCount) :
+			effMarkMode === 'stock' && cfgInfo.early_marking === '1' && earlyWhy && earlyWhy !== 'disabled' ? ' · ' + earlyWhy : '';
+		const effCtMode = effInfo.conntrack_effective_mode || effInfo.conntrack_mode || '';
+		const ctMode = effCtMode === 'timestamp' ? _('Timestamp-assisted') :
+			effCtMode === 'standard' ? _('Standard') :
 			cfgInfo.native_conntrack_mode === 'timestamp' ? _('Timestamp-assisted') : _('Standard');
 		const capSummary = (cfgInfo.native_capture || '—') + (cfgInfo.native_workers ? ' · ' + cfgInfo.native_workers + 'w' : '');
 		const heroCard = E('section', { class: 'fpe-hero-card fpe-modern-only', 'aria-label': _('FPE engine status') }, [
@@ -925,10 +977,17 @@ return view.extend({
 				controls('fpe', _('FPE enforcement'))
 			])
 		]);
+		const retentionToggle = toggle(fpe.retention);
+		const retentionSecondsInput = number(fpe.retention_seconds ?? '15', 1, 3600);
+		const syncRetentionWindow = () => { retentionSecondsInput.disabled = !retentionToggle.checked; };
+		retentionToggle.addEventListener('change', syncRetentionWindow);
+		syncRetentionWindow();
 		const enforcementPanel = form('fpe', _('FPE enforcement'), {
 			enabled: [_('Allow FPE to mark traffic'), toggle(fpe.enabled)],
-			retention: [_('Default follow-up DSCP inheritance'), toggle(fpe.retention),
-				_('Use a 30-second window for reconnects that reuse the same addresses and ports. Individual rules can override this setting.')],
+			retention: [_('Default follow-up DSCP inheritance'), retentionToggle,
+				_('Temporarily carry a prior DSCP mark onto immediate reconnects that reuse the same addresses and ports until DPI confirms or withdraws it. Individual rules can override this setting.')],
+			retention_seconds: [_('Default inheritance window (seconds)'), retentionSecondsInput,
+				_('How long an exact address/port tuple stays eligible to inherit after a prior flow ends (1–3600; default 15 s). Inherited marks never renew on activity and are replaced or withdrawn once DPI finishes.')],
 			wan: [_('WAN interface'), input(showHooks ? 'hidden' : 'text', fpe.wan,
 				{ placeholder: fpe.wan_hint, maxlength: 15 })],
 			...(showHooks ? {
@@ -944,10 +1003,10 @@ return view.extend({
 			} : {})
 		}, {
 			groups: [
-				[_('Policy'), ['enabled', 'retention']],
-				[_('Connection tracking'), ['zone']],
-				...(settings.state.fpe.limits ? [[_('Marking limits'), ['flow_limit', 'mark_ttl']]] : [])
+				[_('Policy'), ['enabled', 'retention', 'retention_seconds']]
 			],
+			advanced: ['zone', ...(settings.state.fpe.limits ? ['flow_limit', 'mark_ttl'] : [])],
+			advancedTitle: _('Conntrack & marking limits (Advanced)'),
 			hint: settings.policy.external ? _('FPE uses a custom policy or inline rule. Saving reloads FPE.') :
 				_('Saving these settings reloads FPE. Use Rules to edit the policy.')
 		});

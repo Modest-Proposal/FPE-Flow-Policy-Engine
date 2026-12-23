@@ -114,14 +114,15 @@ function view(readRules, queryFlows, inspect) {
 		let sample,error;
 		try { sample=await queryFlows(); } catch { error='Recent flow evidence is unavailable.'; }
 		if (id!==request) return;
-		const flows=sample?.flows ?? [];
+		const flows=Array.isArray(sample?.flows) ? sample.flows : [];
 		const review=analyze(policy,flows);
 		result=review.pairs;
 		const times=flows.map(flow=>flow.last_seen).filter(time=>Number.isFinite(time) && time>0);
 		const format=time=>new Date(time).toLocaleString();
 		const window=times.length ? ' · Last seen '+format(Math.min(...times))+' – '+format(Math.max(...times)) : '';
-		const availability=error ?? (!review.eligible || !sample?.agent_connected ? 'Recent flow evidence is incomplete.' : '');
-		status.textContent=[review.eligible+' of '+flows.length+' sampled flows eligible'+window,
+		const feedNote=sample?.recent_disabled ? 'Recent Flows is disabled; sampling active flows instead' : '';
+		const availability=error ?? (!review.eligible || !sample?.agent_connected ? 'Flow evidence is incomplete.' : '');
+		status.textContent=[feedNote, review.eligible+' of '+flows.length+' sampled flows eligible'+window,
 			review.missing ? review.missing+' eligible flows had missing rule fields' : '',
 			result.length ? result.length+' rule pairs' : 'No rule pairs found in this review',availability].filter(Boolean).join('. ');
 		render();

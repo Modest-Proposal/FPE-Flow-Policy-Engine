@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as parent:
         if workers > 1:
             command += ["--native-fanout-object", build / "fpe-pair.bpf.o"]
         if switch:
-            command += ["--user", account.pw_name]
+            command += ["--user", account.pw_name, "--tc-strict-wash"]
         env = dict(os.environ, FPE_STATUS_FILE=str(status), FPE_RESTART_STATE=str(runtime / "restart.state"))
         subprocess.run(command + ["--check-native"], env=env, check=True)
         daemon = subprocess.Popen(command, env=env)
@@ -73,6 +73,10 @@ with tempfile.TemporaryDirectory(dir="/tmp") as parent:
             before = status.stat().st_ino
             daemon.send_signal(signal.SIGUSR1)
             wait(lambda: status.stat().st_ino != before)
+            metrics = json.loads(status.read_text())
+            assert metrics["native_runtime"]["applied"]["strict_wash"] is switch
+            assert metrics["tc_bpf"]["strict_wash"] is switch
+            assert "washed" in metrics["tc_bpf"]["packets"]
             if switch:
                 for name in ("events.jsonl", "status.json", "request.json"):
                     file = evidence / name

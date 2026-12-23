@@ -1,0 +1,213 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root {
+  --fpe-bg: #f6f8fa;
+  --fpe-surface: #ffffff;
+  --fpe-border: #d0d7de;
+  --fpe-text: #1f2328;
+  --fpe-muted: #59636e;
+  --fpe-accent: #0969da;
+  --fpe-accent-hover: #0550ae;
+  --fpe-danger: #cf222e;
+  --fpe-warn: #9a6700;
+  --fpe-ok: #1a7f37;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fpe-bg: #0d1117;
+    --fpe-surface: #161b22;
+    --fpe-border: #30363d;
+    --fpe-text: #e6edf3;
+    --fpe-muted: #8b949e;
+    --fpe-accent: #58a6ff;
+    --fpe-accent-hover: #79c0ff;
+    --fpe-danger: #f85149;
+    --fpe-warn: #d29922;
+    --fpe-ok: #3fb950;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fpe-text);
+  background: var(--fpe-bg);
+}
+
+.fpe-shell-header {
+  background: var(--fpe-surface);
+  border-bottom: 1px solid var(--fpe-border);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.fpe-shell-inner {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0.75rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.fpe-shell-brand {
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: var(--fpe-text);
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+
+.fpe-shell-nav {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.fpe-shell-nav a {
+  padding: 0.35rem 0.75rem;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--fpe-muted);
+  font-weight: 500;
+}
+
+.fpe-shell-nav a:hover {
+  color: var(--fpe-text);
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.fpe-shell-nav a.active {
+  color: var(--fpe-accent);
+  background: rgba(9, 105, 218, 0.12);
+}
+
+.fpe-shell-main {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+.fpe-shell-loading {
+  color: var(--fpe-muted);
+}
+
+.fpe-shell-notifications {
+  max-width: 1320px;
+  margin: 0.75rem auto 0;
+  padding: 0 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.fpe-shell-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--fpe-border);
+  background: var(--fpe-surface);
+}
+
+.fpe-shell-notice.error { border-color: var(--fpe-danger); }
+.fpe-shell-notice.warning { border-color: var(--fpe-warn); }
+.fpe-shell-notice.info { border-color: var(--fpe-accent); }
+
+.fpe-shell-notice p { margin: 0; }
+
+/* Minimal LuCI utility classes expected by FPE views */
+.cbi-section {
+  background: var(--fpe-surface);
+  border: 1px solid var(--fpe-border);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.cbi-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.85rem;
+  border-radius: 6px;
+  border: 1px solid var(--fpe-border);
+  background: var(--fpe-surface);
+  color: var(--fpe-text);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cbi-button:hover:not(:disabled) {
+  border-color: var(--fpe-accent);
+}
+
+.cbi-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cbi-button-action,
+.cbi-button-apply,
+.cbi-button-positive {
+  background: var(--fpe-accent);
+  border-color: var(--fpe-accent);
+  color: #ffffff;
+}
+
+.cbi-button-action:hover:not(:disabled),
+.cbi-button-apply:hover:not(:disabled),
+.cbi-button-positive:hover:not(:disabled) {
+  background: var(--fpe-accent-hover);
+  border-color: var(--fpe-accent-hover);
+}
+
+.cbi-button-remove,
+.cbi-button-negative {
+  border-color: var(--fpe-danger);
+  color: var(--fpe-danger);
+}
+
+.cbi-input-text,
+.cbi-input-select,
+.fpe-ui input[type="text"],
+.fpe-ui input[type="number"],
+.fpe-ui input[type="search"],
+.fpe-ui select,
+.fpe-ui textarea {
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid var(--fpe-border);
+  background: var(--fpe-surface);
+  color: var(--fpe-text);
+  font: inherit;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--fpe-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table th {
+  font-weight: 600;
+  color: var(--fpe-muted);
+}

@@ -143,7 +143,8 @@ static int candidate(const struct policy *policy, int index, const unsigned char
     struct json_object *rule = json_object_array_get_idx(policy->extended, index);
     struct json_object *tests = json_object_object_get(rule, "when");
     const char *match = json_object_get_string(json_object_object_get(rule, "match"));
-    if ((match && strcmp(match, "all")) || policy->rules[index].observe || !json_object_is_type(tests, json_type_array))
+    if ((match && strcmp(match, "all")) ||
+        (policy->rules[index].observe && !policy->strict_wash) || !json_object_is_type(tests, json_type_array))
         return 0;
     int64_t lmin = 1, lmax = 65535, pmin = 1, pmax = 65535;
     bool has_lport = false, has_pport = false;
@@ -262,7 +263,7 @@ static int candidate(const struct policy *policy, int index, const unsigned char
             return 0;
     }
     row->action = (struct decision){ .expires_ns = UINT64_MAX, .dscp = winner->dscp,
-                                    .preserve = winner->preserve };
+                                    .observe = winner->observe, .preserve = winner->preserve };
     return 1;
 }
 

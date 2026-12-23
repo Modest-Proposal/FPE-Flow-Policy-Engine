@@ -40,7 +40,7 @@ native_evidence_supported() {
 # Validate a proposed settings change against the saved policy and topology.
 # Overrides are in memory only, and use the same command as normal startup.
 check_runtime() {
-    local setting value diagnostic early_marking
+    local setting value diagnostic early_marking strict_wash
     load_profile
     for setting in "$@"; do
         value=${setting#*=}
@@ -50,6 +50,7 @@ check_runtime() {
             native_capture_side) native_capture_side=$value;;
             native_conntrack_mode) native_conntrack_mode=$value;;
             early_marking) early_marking=$value;;
+            strict_wash) strict_wash=$value;;
             native_profile) native_profile=$value;;
             native_flow_query) native_flow_query=$value;;
             native_evidence) native_evidence=$value;;
@@ -66,6 +67,7 @@ check_runtime() {
             flow_limit) flow_limit=$value;;
             mark_ttl) mark_ttl=$value;;
             retention) retention=$value;;
+            retention_seconds) retention_seconds=$value;;
             wan_owner) wan_owner=$value;;
             tc_upload) tc_upload=$value;;
             tc_wan) tc_wan=$value;;
@@ -96,6 +98,21 @@ valid_tc_interfaces() {
     set -- $tc_upload
     count=$#
     [ "$count" -le 8 ] || return 1
+    if [ "$count" -gt 1 ]; then
+        local lan_master=''
+        for device in $tc_upload; do
+            [ -d "/sys/class/net/$device" ] || continue
+            [ -d "/sys/class/net/$device/master/bridge" ] || return 1
+            master=$(readlink "/sys/class/net/$device/master" 2>/dev/null)
+            master=${master##*/}
+            [ -n "$master" ] || return 1
+            if [ -z "$lan_master" ]; then
+                lan_master="$master"
+            elif [ "$master" != "$lan_master" ]; then
+                return 1
+            fi
+        done
+    fi
     set -- $tc_wan
     [ "$#" -le 8 ] || return 1
     if [ "$#" -gt 0 ] || [ "$count" -gt 1 ]; then
@@ -113,6 +130,7 @@ load_profile() {
     config_get flow_limit main flow_limit 8192
     config_get mark_ttl main mark_ttl 300
     config_get_bool retention main retention 1
+    config_get retention_seconds main retention_seconds 15
     config_get wan_owner main wan_owner
     config_get backend main backend tc-bpf
     config_get dpi_source main dpi_source native
@@ -120,10 +138,11 @@ load_profile() {
     config_get native_capture_side main native_capture_side
     config_get native_conntrack_mode main native_conntrack_mode
     config_get_bool early_marking main early_marking 0
+    config_get_bool strict_wash main strict_wash 0
     config_get native_profile main native_profile
     config_get_bool native_flow_query main native_flow_query 0
     config_get_bool native_evidence main native_evidence 0
-    config_get native_recent_flows main native_recent_flows 0
+    config_get native_recent_flows main native_recent_flows 256
     config_get native_recent_ttl main native_recent_ttl 300
     config_get native_workers main native_workers 1
     config_get native_ring_blocks main native_ring_blocks
@@ -175,6 +194,7 @@ valid_profile() {
     [ -n "$wan" ] && [ -n "$native_capture" ] && [ -n "$policy" ] || return 1
     case "$native_capture_side" in lan|wan) ;; *) return 1;; esac
     case "$native_conntrack_mode" in ''|standard|timestamp) ;; *) return 1;; esac
+    case "$strict_wash" in ''|0|1) ;; *) return 1;; esac
     case "$early_marking" in ''|0|1) ;; *) return 1;; esac
     case "$native_workers" in 1|[2-8]) ;; *) return 1;; esac
     valid_cpu_list "$native_worker_cpus" 1 || return 1
@@ -193,15 +213,48 @@ valid_profile() {
     [ "$zone" -le 65535 ] || return 1
     case "$flow_limit" in ''|*[!0-9]*|??????*) return 1;; esac
     case "$mark_ttl" in ''|*[!0-9]*|?????*) return 1;; esac
+    case "$retention_seconds" in ''|*[!0-9]*|?????*) return 1;; esac
     [ "$flow_limit" -ge 1 ] && [ "$flow_limit" -le 65536 ] &&
-        [ "$mark_ttl" -ge 1 ] && [ "$mark_ttl" -le 3600 ] || return 1
+        [ "$mark_ttl" -ge 1 ] && [ "$mark_ttl" -le 3600 ] &&
+        [ "$retention_seconds" -ge 1 ] && [ "$retention_seconds" -le 3600 ] || return 1
 
     native_command check
 }
 
+recent_memory_guard() {
+    local requested="$1" mem_total='' mem_avail='' key val unit
+    effective_recent="$requested"
+    recent_fallback=''
+    recent_mem_total=''
+    recent_mem_avail=''
+    [ "$requested" -gt 0 ] || return 0
+    [ -r /proc/meminfo ] || return 0
+    while read -r key val unit; do
+        case "$key" in
+            MemTotal:) mem_total=$val;;
+            MemAvailable:) mem_avail=$val;;
+        esac
+        [ -n "$mem_total" ] && [ -n "$mem_avail" ] && break
+    done < /proc/meminfo
+    case "$mem_total" in ''|*[!0-9]*) mem_total='';; esac
+    case "$mem_avail" in ''|*[!0-9]*) mem_avail='';; esac
+    recent_mem_total="$mem_total"
+    recent_mem_avail="$mem_avail"
+    if [ -n "$mem_avail" ] && [ "$mem_avail" -lt 24576 ]; then
+        effective_recent=0
+        recent_fallback='low_memory_disabled'
+    elif { [ -n "$mem_total" ] && [ "$mem_total" -lt 262144 ]; } ||
+         { [ -n "$mem_avail" ] && [ "$mem_avail" -lt 49152 ]; }; then
+        if [ "$requested" -gt 64 ]; then
+            effective_recent=64
+            recent_fallback='low_memory_capped'
+        fi
+    fi
+}
+
 # UCI is translated here. Both validation and procd use the foreground CLI.
 native_command() {
-    local operation="$1" device
+    local operation="$1" device effective_recent="${native_recent_flows:-0}" recent_fallback='' recent_mem_total='' recent_mem_avail=''
     set -- /usr/sbin/fped --native-capture "$native_capture" --native-capture-side "$native_capture_side" \
         --user fpe --policy "$policy" --conntrack-zone "$zone" --wan-interface "$wan" \
         --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o --flow-limit "$flow_limit" --mark-ttl "$mark_ttl"
@@ -214,14 +267,25 @@ native_command() {
     [ -z "$tc_download" ] || set -- "$@" --tc-download-interface "$tc_download"
     if [ "$native_flow_query" = 1 ]; then
         set -- "$@" --native-flow-socket /var/run/fpe-native/flows.sock
-        if [ "${native_recent_flows:-0}" -gt 0 ]; then
-            set -- "$@" --native-recent-flows "$native_recent_flows" --native-recent-ttl "$native_recent_ttl"
+        if [ "$effective_recent" -gt 0 ]; then
+            recent_memory_guard "$effective_recent"
+            if [ "$operation" != check ] && [ -n "$recent_fallback" ]; then
+                if [ "$recent_fallback" = low_memory_disabled ]; then
+                    logger -t fpe -p daemon.warning "Recent Flows disabled (requested $native_recent_flows): low available memory (${recent_mem_avail:-unknown} KiB available)"
+                else
+                    logger -t fpe -p daemon.warning "Recent Flows capped from $native_recent_flows to $effective_recent: low router memory (total=${recent_mem_total:-unknown} KiB, available=${recent_mem_avail:-unknown} KiB)"
+                fi
+            fi
+            if [ "$effective_recent" -gt 0 ]; then
+                set -- "$@" --native-recent-flows "$effective_recent" --native-recent-ttl "$native_recent_ttl"
+            fi
         fi
     fi
     if [ "$native_evidence" = 1 ]; then
         set -- "$@" --native-evidence-dir /var/run/fpe-native/evidence
     fi
     [ -z "$native_profile" ] || set -- "$@" --native-profile "$native_profile"
+    [ "$strict_wash" != 1 ] || set -- "$@" --tc-strict-wash
     [ "$early_marking" != 1 ] || set -- "$@" --tc-early-object /usr/lib/bpf/mark_ct.bpf.o
     [ -z "$native_conntrack_mode" ] || set -- "$@" --native-conntrack-mode "$native_conntrack_mode"
     if [ "$native_workers" != 1 ]; then
@@ -232,18 +296,25 @@ native_command() {
     fi
     [ -z "$native_writer_cpus" ] || set -- "$@" --native-writer-cpus "$native_writer_cpus"
     if [ "$operation" = check ]; then
-        FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json FPE_RETENTION="$retention" "$@" --check-native
+        FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json FPE_RETENTION="$retention" FPE_RETENTION_SECONDS="$retention_seconds" "$@" --check-native
     else
         procd_set_param command "$@"
         procd_set_param no_new_privs 1
-        procd_set_param env "FPE_RETENTION=$retention" 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' \
-            'FPE_RESTART_STATE=/var/run/fpe-native/restart.state'
+        if [ -n "$recent_fallback" ]; then
+            procd_set_param env "FPE_RETENTION=$retention" "FPE_RETENTION_SECONDS=$retention_seconds" \
+                'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' \
+                'FPE_RESTART_STATE=/var/run/fpe-native/restart.state' "FPE_RECENT_FALLBACK=$recent_fallback"
+        else
+            procd_set_param env "FPE_RETENTION=$retention" "FPE_RETENTION_SECONDS=$retention_seconds" \
+                'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' \
+                'FPE_RESTART_STATE=/var/run/fpe-native/restart.state'
+        fi
     fi
 }
 
 start_service() {
-    local enabled wan zone policy flow_limit mark_ttl retention wan_owner backend tc_upload tc_download tc_wan
-    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking
+    local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
     local native_recent_flows native_recent_ttl
     local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
     load_profile
@@ -269,8 +340,8 @@ service_triggers() {
 }
 
 reload_service() {
-    local enabled wan zone policy flow_limit mark_ttl retention wan_owner backend tc_upload tc_download tc_wan
-    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking
+    local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
     local native_recent_flows native_recent_ttl
     local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
     load_profile

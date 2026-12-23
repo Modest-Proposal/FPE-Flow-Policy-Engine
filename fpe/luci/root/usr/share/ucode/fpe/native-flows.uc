@@ -18,7 +18,7 @@ function exchange(path, command) {
         conn.close();
         return { state: 'unavailable' };
     }
-    const ready = socket.poll(150, [conn, socket.POLLIN]);
+    const ready = socket.poll(600, [conn, socket.POLLIN]);
     const body = ready?.[0]?.[1] ? conn.recv(65537) : null;
     conn.close();
     if (!ready?.[0]?.[1])

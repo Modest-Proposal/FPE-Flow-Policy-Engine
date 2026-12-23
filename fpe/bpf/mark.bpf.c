@@ -237,7 +237,7 @@ static __always_inline int parse_packet(struct __sk_buff *skb, struct flow_key *
 }
 
 static __always_inline long rewrite(struct __sk_buff *skb, __u32 offset,
-                                    struct flow_key *key, __u8 *header, __u8 dscp)
+                                    const struct flow_key *key, __u8 *header, __u8 dscp)
 {
     if (key->family == 4) {
         __u16 previous = read_be16(header);
@@ -264,7 +264,16 @@ static __always_inline long rewrite(struct __sk_buff *skb, __u32 offset,
     return bpf_skb_store_bytes(skb, offset, header, 2, BPF_F_RECOMPUTE_CSUM);
 }
 
-static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope)
+static __always_inline void wash_packet(struct __sk_buff *skb, __u32 offset,
+                                        const struct flow_key *key, __u8 *header)
+{
+    __u8 current = key->family == 4 ? header[1] >> 2 : (read_be16(header) >> 6) & 63;
+    if (current)
+        count(rewrite(skb, offset, key, header, 0) < 0 ? fpe_write_error : fpe_washed);
+}
+
+/* Literal arguments specialize each entry point before the verifier sees it. */
+static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope, _Bool strict_wash)
 {
     struct flow_key key = { .ifindex = scope };
     __u8 header[12];
@@ -276,6 +285,12 @@ static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope)
     }
 
     const struct decision *entry = bpf_map_lookup_elem(&decisions, &key);
+#ifdef FPE_MARK_CT
+    if (entry && !entry->grace &&
+        (entry->expires_ns == ~0ULL || entry->expires_ns > bpf_ktime_get_ns()) &&
+        !ct_decision_alive(skb, &key))
+        entry = 0;
+#endif
 #ifdef FPE_EXPERIMENT_STATIC
     if (!entry)
         entry = static_decision(&key);
@@ -285,8 +300,12 @@ static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope)
 #endif
     if (!entry) {
         count(fpe_unmatched);
+        if (strict_wash)
+            wash_packet(skb, offset, &key, header);
     } else if (entry->expires_ns != ~0ULL && entry->expires_ns <= bpf_ktime_get_ns()) {
         count(fpe_expired);
+        if (strict_wash)
+            wash_packet(skb, offset, &key, header);
     } else if (entry->observe) {
         count(fpe_observed);
     } else if (entry->dscp <= 63) {
@@ -305,19 +324,37 @@ static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope)
 SEC("classifier")
 int fpe_mark(struct __sk_buff *skb)
 {
-    return mark_packet(skb, skb->ifindex);
+    return mark_packet(skb, skb->ifindex, 0);
 }
 
 SEC("classifier")
 int fpe_mark_lan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_LAN_SCOPE);
+    return mark_packet(skb, FPE_LAN_SCOPE, 0);
 }
 
 SEC("classifier")
 int fpe_mark_wan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_WAN_SCOPE);
+    return mark_packet(skb, FPE_WAN_SCOPE, 0);
+}
+
+SEC("classifier")
+int fpe_wash(struct __sk_buff *skb)
+{
+    return mark_packet(skb, skb->ifindex, 1);
+}
+
+SEC("classifier")
+int fpe_wash_lan(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_LAN_SCOPE, 1);
+}
+
+SEC("classifier")
+int fpe_wash_wan(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_WAN_SCOPE, 1);
 }
 
 char fpe_license[] SEC("license") = "GPL";

@@ -19,6 +19,44 @@ const RULE_TIN_PILLS = [
 	{ label: 'Voice', pill: 'fpe-pill-voice' }
 ];
 
+const STARTER_POLICY = {
+	version: 2,
+	rules: [
+		{ name: 'Network Control', priority: 10, dscp: 48, match: 'any', when: [
+			{ path: '/detected_protocol_name', op: 'ieq', value: 'DNS' },
+			{ path: '/detected_protocol_name', op: 'ieq', value: 'DoH_DoT' },
+			{ path: '/detected_protocol_name', op: 'ieq', value: 'NTP' },
+			{ path: '/detected_protocol_name', op: 'ieq', value: 'DHCP' },
+			{ path: '/detected_protocol_name', op: 'ieq', value: 'DHCPV6' }
+		] },
+		{ name: 'Voice & VoIP', priority: 20, dscp: 46, match: 'any', when: [
+			{ path: '/category', op: 'ieq', value: 'VoIP' }
+		] },
+		{ name: 'Online Gaming', priority: 30, dscp: 32, match: 'all', when: [
+			{ path: '/category', op: 'ieq', value: 'Game' },
+			{ path: '/app_name', op: 'ieq', value: 'Steam', negate: true }
+		] },
+		{ name: 'Video Conferencing', priority: 40, dscp: 34, match: 'any', when: [
+			{ path: '/app_name', op: 'ieq', value: 'Zoom' },
+			{ path: '/app_name', op: 'ieq', value: 'Teams' },
+			{ path: '/app_name', op: 'ieq', value: 'GoogleMeet' },
+			{ path: '/app_name', op: 'ieq', value: 'Webex' }
+		] },
+		{ name: 'Streaming & Media', priority: 50, dscp: 26, match: 'any', when: [
+			{ path: '/category', op: 'ieq', value: 'Video' },
+			{ path: '/category', op: 'ieq', value: 'Streaming' },
+			{ path: '/category', op: 'ieq', value: 'Media' },
+			{ path: '/category', op: 'ieq', value: 'Music' }
+		] },
+		{ name: 'Bulk & Background', priority: 60, dscp: 8, match: 'any', when: [
+			{ path: '/category', op: 'ieq', value: 'Download' },
+			{ path: '/category', op: 'ieq', value: 'FileSharing' },
+			{ path: '/category', op: 'ieq', value: 'DataTransfer' },
+			{ path: '/category', op: 'ieq', value: 'SoftwareUpdate' }
+		] }
+	]
+};
+
 function dscpTinPill(dscp) {
 	if (dscp == null)
 		return element('span', 'Observe only', { class: 'fpe-pill fpe-pill-bulk' });
@@ -180,7 +218,7 @@ function build(view, flow, draft, options = {}) {
 	const devicePage = E('section',{class:'cbi-section'});
 	const help = catalog.reference();
 	const pages = {rules:editor,device:devicePage,help};
-	const formBox = options.inline ? E('details') : preferences.rememberSection('rules','editor',E('details'));
+	const formBox = options.inline ? E('details',{class:'fpe-card fpe-section'}) : preferences.rememberSection('rules','editor',E('details',{class:'fpe-card fpe-section'}));
 	const name = E('input', {type:'text', maxlength:128, placeholder:'Console downloads'});
 	const tags = E('input',{type:'text',maxlength:270,placeholder:'media, living-room'});
 	const savedTag = select([]);
@@ -204,7 +242,7 @@ function build(view, flow, draft, options = {}) {
 	const op = select(Object.entries(operators));
 	const value = E('textarea', {rows:2});
 	const valueType = select([['text','Text'],['json','JSON']]);
-	const valueTypeLabel=E('label',{},[element('div','Value type'),valueType]);
+	const valueTypeLabel=E('label',{class:'fpe-advanced-only'},[element('div','Value type'),valueType]);
 	valueType.setAttribute('aria-label','Value type');
 	const valueHelp=element('small','');
 	valueHelp.className='fpe-annotation';
@@ -225,7 +263,7 @@ function build(view, flow, draft, options = {}) {
 	let priorityReviewRequest=0;
 	const organization = !options.inline ? organizer.widget(stageOrganization) : null;
 	const audit = options.inline ? null : ruleaudit.view(()=>rules,
-		()=>provider.queryFlows(256,0,{feed:'recent',sort:'last_seen',direction:'desc'}),inspectSample);
+		()=>provider.sampleReviewFlows(256,0),inspectSample);
 	const conflictBox = E('section',{class:'fpe-card fpe-section',hidden:true});
 	const priorityPlan = E('div');
 	const conflictResult = E('div',{role:'status'});
@@ -234,12 +272,15 @@ function build(view, flow, draft, options = {}) {
 	const result = element('pre','', {role:'status', style:'white-space:pre-wrap;overflow-wrap:anywhere'});
 	const form = E('div', {style:'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1em;margin:1em 0'});
 	const label = (title, input) => { input.setAttribute('aria-label',title); return E('label', {}, [element('div',title),input]); };
-	const actions = E('div',{class:'fpe-fields'},[label('Rule name',name),label('Action / DSCP class',action),catalog.reference(true),
+	const cakeRef = catalog.reference(true);
+	const actions = E('div',{class:'fpe-fields'},[label('Rule name',name),label('Action / DSCP class',action),
 		label('Rule tags (comma separated)',tags),label('Add a saved tag',savedTag),
 		label('DSCP inheritance on reconnect',retain),label('Inheritance window (seconds)',retainSeconds),
 		label('Protected DSCP',preserve)]);
 	if (!filterOnly) actions.prepend(label('Rule priority',priority));
-	form.append(label('Find a field',fieldSearch), label('Field',picker), label('Field path (JSON Pointer)',path));
+	const pathField = label('Field path (JSON Pointer)',path);
+	pathField.classList.add('fpe-advanced-only');
+	form.append(label('Find a field',fieldSearch), label('Field',picker), pathField);
 	form.append(label('Match condition',join), label('Comparison',op), label('Value',value),valueTypeLabel,valueHelp,appChoices,
 		label('Add to',destination), current);
 	const addButton=button('Add condition',guard(addCondition));
@@ -268,7 +309,7 @@ function build(view, flow, draft, options = {}) {
 		if (newRuleButton) newRuleButton.textContent='New rule';
 		if (!filterOnly) try { sessionStorage.removeItem(draftKey); } catch {}
 		editing = -1; conditions = []; name.value = ''; tags.value=''; setMarkingAction(action, ''); priority.value = nextPriority();
-		retain.value='default'; retainSeconds.value='30'; action.onchange(); preserve.value=''; join.value = 'and';
+		retain.value='default'; retainSeconds.value='15'; action.onchange(); preserve.value=''; join.value = 'and';
 		path.value = ''; fieldSearch.value = ''; renderPicker(); picker.value = ''; op.value = 'eq'; value.value = ''; current.textContent = ''; value.disabled = false;
 		editingCondition=null; addButton.textContent='Add condition';
 		valueType.value='text'; updateValueHelp();
@@ -423,6 +464,7 @@ function build(view, flow, draft, options = {}) {
 		const matches=(appNames||[]).filter(name=>name.toLowerCase().includes(query));
 		appResults.replaceChildren(...matches.slice(0,10).map(name=>button(name,()=>{
 			value.value=name;
+			persistDraft();
 			value.focus();
 		})));
 		appStatus.textContent=!appNames?'Loading observed applications…':
@@ -535,7 +577,7 @@ function build(view, flow, draft, options = {}) {
 		tags.value=(r.tags ?? []).join(', ');
 		editingSource={name:r.name,rule:JSON.stringify(r)}; draftTrigger=trigger; beginDraft();
 		retain.value=r.retain===true ? 'on' : r.retain===false ? 'off' : 'default';
-		retainSeconds.value=r.retain_seconds ?? (r.retain===true ? '' : '30');
+		retainSeconds.value=r.retain_seconds ?? (r.retain===true ? '' : '15');
 		action.onchange(); preserve.value=Array.isArray(r.preserve)?r.preserve.join(', '):r.preserve||'';
 		formBox.open = true;
 		conditions = structuredClone(r.when).map(({negate,...c})=>({...c,join:c.join || (r.match === 'any' ? (negate ? 'or_not' : 'or') : (negate ? 'not' : 'and'))}));
@@ -586,14 +628,29 @@ function build(view, flow, draft, options = {}) {
 			return chip;
 		}));
 	}
+	const shortFields = {
+		'/app_name':'App', '/app':'App', '/category':'Category', '/detected_protocol_name':'Detected',
+		'/host':'Host', '/device':'Device', '/device_name':'Device', '/local_ip':'Local IP',
+		'/other_ip':'Peer IP', '/local_port':'Local port', '/other_port':'Peer port',
+		'/ip_protocol':'Protocol', '/ip_family':'IP family', '/interface':'Interface',
+		'/ndpi/proto':'nDPI proto', '/ndpi/category':'nDPI category', '/ndpi/hostname':'nDPI host'
+	};
+	const shortOps = {
+		eq:'=', ne:'≠', gt:'>', ge:'≥', lt:'<', le:'≤', in:'in', contains:'contains',
+		prefix:'starts with', suffix:'ends with', cidr:'in CIDR', exists:'exists',
+		string_eq:'=', string_ne:'≠'
+	};
 	function describeCondition(c, i, rule) {
 		const code = c.join || (rule.match === 'any' ? (c.negate?'or_not':'or') : (c.negate?'not':'and'));
 		const joinText = i ? {and:'AND ',or:'OR ',not:'AND NOT ',or_not:'OR NOT '}[code] : (code.endsWith('not')?'NOT ':'');
 		if(c.group) return joinText+'('+c.group.map((item,k)=>describeCondition(item,k,{match:'all'})).join(' ')+')';
-		return joinText+c.path+' '+operators[c.op]+('value' in c?' '+(typeof c.value==='string'?c.value:JSON.stringify(c.value)):'');
+		const fieldLabel = shortFields[c.path] || c.path;
+		const opLabel = shortOps[c.op] || operators[c.op] || c.op;
+		return joinText+fieldLabel+' '+opLabel+('value' in c?' '+(typeof c.value==='string'?c.value:JSON.stringify(c.value)):'');
 	}
 	function renderRules(focusRule, focusPriority=false) {
 		renderTagChoices();
+		starterBox.hidden = rules.length > 0;
 		ruleRows.clear();
 		const order=priorities.size ? stagedRules() : rules;
 		const byName=new Map(rules.map((r,i)=>[r.name,i]));
@@ -795,12 +852,13 @@ function build(view, flow, draft, options = {}) {
 	}
 	async function reviewOutcomes(previousRules, next, output, current = ()=>true) {
 		try {
-			const sample=await provider.queryFlows(256,0,{feed:'recent',sort:'last_seen',direction:'desc'});
+			const sample=await provider.sampleReviewFlows(256,0);
 			if (!current()) return;
-			if (!sample.agent_connected && !sample.flows.length) throw Error('Recent flow evidence is unavailable.');
+			const flows=Array.isArray(sample?.flows) ? sample.flows : [];
+			if (!sample?.agent_connected && !flows.length) throw Error('Flow evidence is unavailable.');
 			let changed=0, overlap=0, conflicts=0, unknown=0;
 			const examples=[];
-			for (const flow of sample.flows) {
+			for (const flow of flows) {
 				const states=next.map(rule=>[rule,flowrules.test(rule,flow)]);
 				const matching=states.filter(([,state])=>state===true).map(([rule])=>rule);
 				if (states.some(([,state])=>state===null)) unknown++;
@@ -819,8 +877,11 @@ function build(view, flow, draft, options = {}) {
 						element('div','Also considered: '+matching.map(rule=>rule.name).join(', ')),inspect]));
 				}
 			}
-			output.replaceChildren(element('p',sample.flows.length+' of '+sample.total+' retained flows sampled · '+
-				conflicts+' conflicting outcomes · '+(overlap-conflicts)+' compatible overlaps · '+unknown+' flows with missing evidence · '+changed+' changed outcomes'),
+			const feedLabel = sample?.sampled_feed === 'active' ? 'active flows' : 'retained flows';
+			const note = sample?.recent_disabled ? [element('p','Recent Flows is disabled; sampling active flows instead.',{class:'fpe-annotation'})] : [];
+			output.replaceChildren(...note,
+				element('p',flows.length+' of '+(sample?.total ?? flows.length)+' '+feedLabel+' sampled · '+
+					conflicts+' conflicting outcomes · '+(overlap-conflicts)+' compatible overlaps · '+unknown+' flows with missing evidence · '+changed+' changed outcomes'),
 				...(examples.length?[E('ol',{},examples)]:[]));
 		} catch(error) { if (current()) output.textContent=error.message; }
 	}
@@ -957,19 +1018,29 @@ function build(view, flow, draft, options = {}) {
 		} catch { liveState.textContent='Enforcement status unavailable.'; }
 	}
 	const previewButton = button('Preview selected flow',guard(preview)), sample = element('p','');
-	function renderPicker() {
+	function renderPicker(autoSelect = false) {
 		const selected = picker.value || path.value;
 		const words = fieldSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
 		const groups = fieldGroups.map(([group,paths])=>[group,paths.filter(p=>{
 			const searchable = (group+' '+p+' '+(provider.fields[p.slice(1)]||'')).toLowerCase();
 			return words.every(word=>searchable.includes(word));
-		})]);
-		picker.replaceChildren(element('option','Choose a field',{value:''}),...groups.filter(([,nodes])=>nodes.length)
+		})]).filter(([,nodes])=>nodes.length);
+		const totalMatches = groups.reduce((n,[,nodes])=>n+nodes.length, 0);
+		const placeholder = !words.length ? 'Choose a field' :
+			totalMatches ? totalMatches + (totalMatches===1 ? ' matching field' : ' matching fields') : 'No matching fields';
+		picker.replaceChildren(element('option',placeholder,{value:''}),...groups
 			.map(([group,nodes])=>E('optgroup',{label:group},nodes.map(p=>element('option',
 				(provider.fields[p.slice(1)] || p)+(fields.has(p) && fields.get(p)!=null ? ' ✓' : ''),{value:p})))));
-		if ([...picker.options].some(option=>option.value===selected)) picker.value=selected;
+		if ([...picker.options].some(option=>option.value===selected)) {
+			picker.value=selected;
+		} else if (autoSelect && totalMatches) {
+			picker.value = groups[0][1][0];
+			path.value = picker.value;
+			op.value = filterOnly && path.value === '/host' ? 'dns_glob' : 'eq';
+			sourceValue();
+		}
 	}
-	fieldSearch.addEventListener('input',renderPicker);
+	fieldSearch.addEventListener('input', () => renderPicker(true));
 	function setSample(f) {
 		flow=f; result.textContent=''; fields.clear();
 		const fieldData = f ? {...f,event:null,ndpi:null} : null;
@@ -1037,10 +1108,13 @@ function build(view, flow, draft, options = {}) {
 			deviceChoices.value=deviceInput.value;
 		} catch {deviceStatus.textContent='Live device list unavailable. You can still enter a device ID.';choicesLoaded=false;}
 	}
+	const pageHeading = element('h2','Rules');
+	const tabTitles = { rules:'Rules', device:'Device Focus', help:'DSCP Help' };
 	const nav = navigation('rules',true);
 	function show() {
 		const tab=location.hash.slice(1);
 		const active=Object.hasOwn(pages,tab)?tab:'rules';
+		pageHeading.textContent = tabTitles[active] || 'Rules';
 		for(const [key,node] of Object.entries(pages)) node.style.display=active===key?'':'none';
 		for(const link of nav.querySelectorAll('a')) {
 			const on=link.dataset.flowPage===active;
@@ -1098,7 +1172,7 @@ function build(view, flow, draft, options = {}) {
 				(entry.dscp==null?'Observe only':catalog.entries[entry.dscp].label);
 			const outcome=verdict=>verdict.winner ? verdict.winner+' · '+
 				(verdict.dscp==null ? verdict.action.replaceAll('_',' ') : catalog.entries[verdict.dscp].label) : 'No matching rule';
-			policyPlan.replaceChildren(element('h4','Proposed evaluation order'),E('ol',{},next.map(entry=>
+			policyPlan.replaceChildren(element('h4','Proposed evaluation order'),E('ol',{class:'fpe-eval-order'},next.map(entry=>
 				E('li',{},[element(entry===rule?'strong':'span',labelRule(entry))]))));
 			if (rule.tags?.length) policyPlan.append(element('p','Rule tags · '+rule.tags.join(' · ')));
 			const duplicates=ruleaudit.analyze(next,[]).pairs.filter(pair=>pair.first===rule || pair.second===rule);
@@ -1115,10 +1189,12 @@ function build(view, flow, draft, options = {}) {
 		}
 		showStep(step+1,true);
 	}));
+	nextStep.classList.add('cbi-button-action');
 	const applyDraft=button('Apply rule',guard(saveRule));
+	applyDraft.classList.add('cbi-button-action');
 	const conditionControls=E('div',{class:'fpe-tools'},[addButton,button('Add group',guard(addGroup)),cancelCondition]);
 	const stepPanels=[E('section',{class:'fpe-section'},[stepHeadings[0],form,conditionControls,conditionOrderHelp,conditionList]),
-		E('section',{class:'fpe-section'},[stepHeadings[1],actions]),
+		E('section',{class:'fpe-section'},[stepHeadings[1],actions,cakeRef]),
 		E('section',{class:'fpe-section'},[stepHeadings[2],policyPlan,element('h4','Conflicts and sampled outcomes'),draftOutcomes])];
 	const wizardStepItems = titles.map((title, idx) => E('li', { class: 'fpe-wizard-step', 'data-step-state': idx === 0 ? 'active' : 'pending' }, [
 		element('span', String(idx + 1), { class: 'fpe-wizard-num' }),
@@ -1185,7 +1261,7 @@ function build(view, flow, draft, options = {}) {
 		if (!draftActive) reset();
 		beginDraft();showStep(step,true);
 	});
-	newRuleButton.classList.add('cbi-button-action');
+	newRuleButton.classList.add('cbi-button-action','fpe-rule-new-btn');
 	const rulesDefaults = preferences.defaults('rules');
 	rulesDefaults.classList.add('fpe-advanced-only');
 	if (organization?.panel) organization.panel.classList.add('fpe-advanced-only');
@@ -1195,6 +1271,44 @@ function build(view, flow, draft, options = {}) {
 	reviewStagedBtn.classList.add('fpe-advanced-only');
 	audit.panel.classList.add('fpe-advanced-only');
 	reviewer.panel.classList.add('fpe-advanced-only');
+	const loadStarterRuleset = guard(async () => {
+		const starter = flowrules.fromPolicy(structuredClone(STARTER_POLICY));
+		if (!rules.length) {
+			flowrules.toPolicy(starter);
+			if (confirm('Load and apply the starter ruleset (6 rules) on the router?'))
+				await applyRules(starter);
+			return;
+		}
+		const existingNames = new Set(rules.map(r => r.name));
+		const usedPriorities = rules.map(r => r.priority);
+		const missing = [];
+		for (const rule of starter) {
+			if (existingNames.has(rule.name)) continue;
+			const prio = usedPriorities.includes(rule.priority)
+				? reorder.nextPriority(usedPriorities)
+				: rule.priority;
+			usedPriorities.push(prio);
+			missing.push({...rule, priority: prio});
+		}
+		if (!missing.length) {
+			result.textContent = 'All starter rules are already present in the saved policy.';
+			return;
+		}
+		if (rules.length + missing.length > 64)
+			throw Error('Adding ' + missing.length + ' starter rules would exceed the 64-rule policy limit.');
+		const merged = [...rules, ...missing].sort((a, b) => a.priority - b.priority);
+		flowrules.toPolicy(merged);
+		const label = missing.length === 1 ? '1 missing starter rule' : missing.length + ' missing starter rules';
+		if (confirm('Add ' + label + ' to the saved router policy without modifying existing rules?'))
+			await applyRules(merged);
+	});
+	const loadStarterBtn = button('Load starter ruleset', loadStarterRuleset);
+	loadStarterBtn.classList.add('cbi-button-action');
+	const starterBox = E('section', {class: 'fpe-card fpe-section', hidden: true}, [
+		element('h4', 'Starter ruleset'),
+		element('p', 'No rules are saved yet. Load the 6-rule starter policy (Network Control, Voice & VoIP, Online Gaming, Video Conferencing, Streaming & Media, and Bulk & Background) or create a custom rule.', {class: 'fpe-annotation'}),
+		E('div', {class: 'fpe-tools'}, [loadStarterBtn])
+	]);
 	const ruleToolbar = E('div',{class:'fpe-basic-toolbar'},[filter,classFilter,resetRuleFilters,newRuleButton]);
 	const rulePager = E('div',{class:'fpe-tools'},[previous,range,next,applyPriority,discardPriority,conflictsBtn,reviewStagedBtn]);
 	const policyTools = E('section',{class:'fpe-card fpe-section fpe-advanced-only'},[
@@ -1213,16 +1327,18 @@ function build(view, flow, draft, options = {}) {
 				await enforcementState();
 			})),
 			button('Refresh enforcement status',enforcementState),
+			button('Add missing starter rules',loadStarterRuleset),
 			button('Export saved rules',()=>downloadPolicy(rules,'fpe-policy.json')),
-			label('Import and replace policy',upload)
+			E('label',{class:'fpe-import-field'},[element('span','Import and replace policy'),upload])
 		])
 	]);
 	editor.append(element('h3','Rules saved on the router'),rulesDefaults,
-		element('p','Lower priority numbers run first. Drag handles to reorder, or use Advanced mode for inline priority numbers and conflict audits.',{class:'fpe-annotation'}),
+		E('p',{class:'fpe-annotation'},['Lower priority numbers run first. Drag handles to reorder',
+			E('span',{class:'fpe-basic-only'},', or switch to Advanced mode for inline priority numbers and conflict audits'),'.']),
 		...(organization?[organization.panel]:[]),
-		ruleToolbar,tagControls,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
+		ruleToolbar,tagControls,starterBox,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
 		formBox,result,policyTools,reviewer.panel);
-	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=36')}),element('h2','Flow Policy Engine'),nav,editor,devicePage,help);
+	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=38')}),pageHeading,nav,editor,devicePage,help);
 	organization?.update(rules);
 	setSample(flow);renderConditions();renderRules();show();enforcementState();
 	result.textContent=savedPolicy.error;

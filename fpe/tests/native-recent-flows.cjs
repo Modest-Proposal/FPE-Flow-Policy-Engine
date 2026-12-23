@@ -40,14 +40,18 @@ const activePage = {
 };
 
 let recentState = 'disabled';
+let recentFallback = null;
+let recentFlowsCap = null;
 const detailCalls = [];
 const rpc = {
 	declare: ({ method }) => async (...args) => {
 		if (method === 'flows') {
 			const feed = typeof args[0] === 'boolean' ? args[1] : args[0];
-			if (feed === 'recent')
-				return recentState === 'ready' ? { source: 'native', state: 'ready', page: recentPage } :
-					{ source: 'native', state: recentState };
+			if (feed === 'recent') {
+				const extra = recentFallback ? { recent_fallback: recentFallback, ...(recentFlowsCap != null ? { recent_flows: recentFlowsCap } : {}) } : {};
+				return recentState === 'ready' ? { source: 'native', state: 'ready', page: recentPage, ...extra } :
+					{ source: 'native', state: recentState, ...extra };
+			}
 			return { source: 'native', state: 'ready', page: activePage };
 		}
 		if (method === 'inspect_flow') {
@@ -60,19 +64,27 @@ const rpc = {
 	}
 };
 
-const provider = new Function('baseclass', 'rpc', 'flowrules', 'L', providerSrc)(
-	{ extend: o => o }, rpc, { decision: () => ({}) }, { url: (...a) => a.join('/') }
+const provider = new Function('baseclass', 'rpc', 'flowrules', 'cake', 'L', providerSrc)(
+	{ extend: o => o }, rpc, { decision: () => ({}) }, { codeTin: () => 1 }, { url: (...a) => a.join('/') }
 );
 
 async function verify() {
-	// 1. Disabled state returned cleanly.
+	// 1. Disabled state returned cleanly, including low-memory fallback propagation.
+	recentFallback = 'low_memory_disabled';
+	recentFlowsCap = 0;
 	const disabled = await provider.queryFlows(50, 0, { feed: 'recent', prefixes: '192.168.1.0/24' });
 	assert.equal(disabled.source, 'native');
 	assert.equal(disabled.native_state, 'disabled');
+	assert.equal(disabled.recent_fallback, 'low_memory_disabled');
+	assert.equal(disabled.recent_flows, 0);
 
-	// 2. Enabled recent feed returns terminal snapshots with no live rates.
+	// 2. Enabled recent feed returns terminal snapshots with no live rates and capped fallback.
 	recentState = 'ready';
+	recentFallback = 'low_memory_capped';
+	recentFlowsCap = 64;
 	const recent = await provider.queryFlows(50, 0, { feed: 'recent', prefixes: '192.168.1.0/24' });
+	assert.equal(recent.recent_fallback, 'low_memory_capped');
+	assert.equal(recent.recent_flows, 64);
 	assert.equal(recent.source, 'native');
 	assert.equal(recent.native_state, 'ready');
 	assert.equal(recent.flows.length, 2);
@@ -108,8 +120,14 @@ async function verify() {
 	assert(liveflowsSrc.includes("closed:'Observation retired (closed)'"));
 	assert(liveflowsSrc.includes("idle:'Observation retired (idle)'"));
 	assert(liveflowsSrc.includes('if (f.retired) {'));
+	assert(liveflowsSrc.includes('low_memory_disabled'));
+	assert(liveflowsSrc.includes('low_memory_capped'));
+	assert(liveflowsSrc.includes('low_memory_oom'));
 	assert(settingsSrc.includes('native_recent_flows'));
 	assert(settingsSrc.includes('native_recent_ttl'));
+	assert(settingsSrc.includes('low_memory_disabled'));
+	assert(settingsSrc.includes('low_memory_capped'));
+	assert(settingsSrc.includes('low_memory_oom'));
 	assert(!settingsSrc.includes("live_ttl: [_('Recent Flows retention (seconds)')"));
 
 	console.log('Native Recent Flows provider/UI fixture passed: disabled vs ready, terminal counters/DSCP without live rates, recent vs active detail, labels & Settings.');

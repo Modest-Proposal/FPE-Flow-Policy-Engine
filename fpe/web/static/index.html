@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flow Policy Engine</title>
+  <link rel="stylesheet" href="/static/shell.css">
+</head>
+<body>
+  <header class="fpe-shell-header">
+    <div class="fpe-shell-inner">
+      <a class="fpe-shell-brand" href="/">Flow Policy Engine</a>
+      <nav class="fpe-shell-nav" aria-label="Primary">
+        <a href="/" data-route="liveflows">Live Flows</a>
+        <a href="/rules" data-route="rules">Rules</a>
+        <a href="/queues" data-route="queues">Queues</a>
+        <a href="/settings" data-route="settings">Settings</a>
+      </nav>
+    </div>
+  </header>
+  <div id="fpe-notifications" class="fpe-shell-notifications" aria-live="polite"></div>
+  <main id="maincontent" class="fpe-shell-main">
+    <p class="fpe-shell-loading">Loading Flow Policy Engine…</p>
+  </main>
+  <script src="/static/luci-shim.js"></script>
+</body>
+</html>

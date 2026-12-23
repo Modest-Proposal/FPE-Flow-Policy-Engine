@@ -10,7 +10,7 @@
 
 enum fpe_packet_counter {
     fpe_unmatched, fpe_expired, fpe_observed, fpe_marked, fpe_unchanged,
-    fpe_write_error, fpe_parser_skip, fpe_preserved, fpe_counter_count
+    fpe_write_error, fpe_parser_skip, fpe_preserved, fpe_washed, fpe_counter_count
 };
 
 struct flow_key {
@@ -24,7 +24,7 @@ struct decision {
     __u64 expires_ns;
     __u64 preserve;
     __u32 connection_id;
-    __u8 dscp, observe, padding[2];
+    __u8 dscp, observe, grace, padding;
 };
 
 #endif

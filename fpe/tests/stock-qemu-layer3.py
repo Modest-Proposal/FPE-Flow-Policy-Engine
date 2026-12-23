@@ -508,6 +508,8 @@ def main() -> int:
         help="Directory for caching the official OpenWrt 25.12.6 image",
     )
     parser.add_argument("--qemu-bin", default="qemu-system-aarch64", help="QEMU binary path")
+    parser.add_argument("--cpus", type=int, default=4, help="Guest vCPU count (default: 4)")
+    parser.add_argument("--memory", type=int, default=1024, help="Guest memory in MiB (default: 1024)")
     parser.add_argument("--timeout", type=int, default=180, help="Boot/command timeout in seconds")
     parser.add_argument("--keep-scratch", action="store_true", help="Retain per-run scratch directory")
     args = parser.parse_args()
@@ -545,8 +547,8 @@ def main() -> int:
             args.qemu_bin,
             "-M", "virt,highmem=off",
             *accel_args,
-            "-smp", "2",
-            "-m", "512",
+            "-smp", str(args.cpus),
+            "-m", str(args.memory),
             "-kernel", str(image_path),
             "-nographic",
             "-serial", "stdio",

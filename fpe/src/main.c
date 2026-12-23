@@ -311,6 +311,8 @@ static const char *submit_verdict(struct enforcer *enforcer, const struct conntr
                                   struct counters *counts, int *outcome)
 {
     struct policy_verdict verdict = policy_verdict_for(rule);
+    if (rule && rule->observe && event == classification)
+        event = classification_observe;
     int result = enforcer_apply(enforcer, connection, event,
         verdict.mark, verdict.dscp, verdict.preserve, verdict.retain, verdict.retain_seconds);
     if (outcome)
@@ -613,7 +615,7 @@ static struct json_object *document_id(struct json_object *document)
 
 static struct json_object *applied_runtime(const struct live_capture *live, const struct native_profile *profile,
                                             const char *wan, unsigned zone, unsigned mark_ttl,
-                                            bool retention_enabled)
+                                            bool retention_enabled, unsigned retention_seconds)
 {
     struct json_object *data = json_object_new_object();
     if (!data)
@@ -631,7 +633,9 @@ static struct json_object *applied_runtime(const struct live_capture *live, cons
     json_object_object_add(data, "backend", json_object_new_string("tc-bpf"));
     json_object_object_add(data, "conntrack_zone", json_object_new_int(zone));
     json_object_object_add(data, "mark_ttl_seconds", json_object_new_int(mark_ttl));
+    json_object_object_add(data, "strict_wash", json_object_new_boolean(live->policy->strict_wash));
     json_object_object_add(data, "retention_default", json_object_new_boolean(retention_enabled));
+    json_object_object_add(data, "retention_seconds", json_object_new_int(retention_seconds));
     json_object_object_add(data, "policy_rule_count", json_object_new_int(live->policy->rule_count));
     json_object_object_add(data, "policy_id", document_id(live->policy->document));
     json_object_object_add(data, "profile_source",
@@ -771,7 +775,7 @@ static int apply_parallel(void *context, const struct conntrack_result *connecti
 static int run_parallel(struct live_capture *live, const char *device, const char *selector,
                         unsigned workers, unsigned capacity, unsigned blocks, unsigned ring_retire_ms,
                         uint16_t zone, const struct native_dpi_config *config, const char *flow_socket,
-                        unsigned recent_flows, unsigned recent_ttl,
+                        unsigned recent_flows, unsigned recent_ttl, const char *recent_fallback,
                         struct native_placement *placement, struct enforcer_handoff *handoff)
 {
     if (!live->standard_conntrack)
@@ -788,6 +792,10 @@ static int run_parallel(struct live_capture *live, const char *device, const cha
         perror("Start native parallel capture");
         native_query_close(query);
         return EXIT_FAILURE;
+    }
+    if (native_parallel_recent_oom(parallel)) {
+        recent_flows = 0;
+        recent_fallback = "low_memory_oom";
     }
     struct reader reader = {
         .tracker = live->tracker, .status = getenv("FPE_STATUS_FILE"), .parallel_workers = workers,
@@ -810,6 +818,8 @@ static int run_parallel(struct live_capture *live, const char *device, const cha
         json_object_object_add(runtime, "marking_mode", json_object_new_string(live->early_active ? "early" : "stock"));
         json_object_object_add(runtime, "recent_flows", json_object_new_int64(flow_socket ? recent_flows : 0));
         json_object_object_add(runtime, "recent_ttl", json_object_new_int64(recent_ttl));
+        if (flow_socket && recent_fallback)
+            json_object_object_add(runtime, "recent_fallback", json_object_new_string(recent_fallback));
         json_object_object_add(runtime, "evidence_enabled", json_object_new_boolean(live->evidence != NULL));
     }
     reader.native_runtime_status = runtime ? json_object_to_json_string_ext(runtime, JSON_C_TO_STRING_PLAIN) : NULL;
@@ -843,7 +853,7 @@ static int run_parallel(struct live_capture *live, const char *device, const cha
 
 static int read_live(struct native_ring *capture, struct live_capture *live,
                      struct native_placement *placement, unsigned capacity,
-                     unsigned recent_flows, unsigned recent_ttl)
+                     unsigned recent_flows, unsigned recent_ttl, const char *recent_fallback)
 {
     struct reader reader = {
         .tracker = live->tracker,
@@ -861,6 +871,8 @@ static int read_live(struct native_ring *capture, struct live_capture *live,
         json_object_object_add(runtime, "marking_mode", json_object_new_string(live->early_active ? "early" : "stock"));
         json_object_object_add(runtime, "recent_flows", json_object_new_int64(live->query ? recent_flows : 0));
         json_object_object_add(runtime, "recent_ttl", json_object_new_int64(recent_ttl));
+        if (live->query && recent_fallback)
+            json_object_object_add(runtime, "recent_fallback", json_object_new_string(recent_fallback));
         json_object_object_add(runtime, "evidence_enabled", json_object_new_boolean(live->evidence != NULL));
     }
     reader.native_runtime_status = runtime ? json_object_to_json_string_ext(runtime, JSON_C_TO_STRING_PLAIN) : NULL;
@@ -944,7 +956,7 @@ static int read_live(struct native_ring *capture, struct live_capture *live,
 static struct json_object *restart_context(const struct policy *policy, const struct native_profile *profile,
                                           const char *capture, const char *wan, const char *download,
                                           const struct tc_interfaces *interfaces, bool retention,
-                                          int argc, char **argv)
+                                          unsigned retention_seconds, int argc, char **argv)
 {
     const char *devices[2 * tc_interface_limit + 3] = { capture, wan, download };
     unsigned count = 3;
@@ -957,6 +969,11 @@ static struct json_object *restart_context(const struct policy *policy, const st
         return NULL;
     json_object_array_add(settings, json_object_get(profile->document));
     json_object_array_add(settings, json_object_new_boolean(retention));
+    if (retention_seconds != default_retain_seconds)
+        json_object_array_add(settings, json_object_new_int64(retention_seconds));
+    /* Keep the pre-wash handoff signature when the option is off. */
+    if (interfaces->strict_wash)
+        json_object_array_add(settings, json_object_new_boolean(true));
     for (unsigned i = 0; i < count; ++i) {
         unsigned index = devices[i] ? if_nametoindex(devices[i]) : 0;
         if (devices[i] && !index) {
@@ -974,6 +991,7 @@ static int usage(const char *program, int status)
 {
     fprintf(status == EXIT_SUCCESS ? stdout : stderr,
             "Usage: %s --native-capture DEVICE --native-capture-side lan|wan --policy FILE [--user NAME]\n"
+            "       [--tc-strict-wash] (clear unregistered DSCP before shaping)\n"
             "       [--tc-early-object PATH] (optional IPv4/IPv6 header marking with stock fallback)\n"
             "       --conntrack-zone 0-65535 --wan-interface NAME --tc-bpf-object PATH\n"
             "       [--tc-upload-interface NAME ...] [--tc-wan-interface NAME ... | --tc-download-interface NAME]\n"
@@ -1008,10 +1026,14 @@ int main(int argc, char **argv)
     const char *writer_cpus = NULL;
     unsigned workers = 0, recent_flows = 0, recent_ttl = 300;
     bool has_recent_flows = false, has_recent_ttl = false;
+    const char *recent_fallback = getenv("FPE_RECENT_FALLBACK");
+    if (recent_fallback && strcmp(recent_fallback, "low_memory_capped") &&
+        strcmp(recent_fallback, "low_memory_disabled"))
+        recent_fallback = NULL;
     enum { capture_option = 256, capture_side_option, native_profile_option, native_flow_socket_option,
            native_evidence_dir_option, recent_flows_option, recent_ttl_option, check_native_option,
            worker_count_option, fanout_option, ring_blocks_option, ring_retire_ms_option,
-           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option, user_option };
+           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option, wash_option, user_option };
 #ifdef FPE_NATIVE_PARALLEL
     const char *fanout = NULL, *worker_cpus = NULL;
     unsigned ring_blocks = 0, ring_retire_ms = 0;
@@ -1045,6 +1067,7 @@ int main(int argc, char **argv)
 #endif
         { "conntrack-zone", required_argument, NULL, 'z' },
         { "wan-interface", required_argument, NULL, 'w' },
+        { "tc-strict-wash", no_argument, NULL, wash_option },
         { "tc-early-object", required_argument, NULL, early_option },
         { "tc-bpf-object", required_argument, NULL, 'B' },
         { "tc-upload-interface", required_argument, NULL, 'U' },
@@ -1164,6 +1187,9 @@ int main(int argc, char **argv)
             zone = (int)value;
             break;
         }
+        case wash_option:
+            interfaces.strict_wash = true;
+            break;
         case early_option:
             if (early_object || !*optarg)
                 return usage(argv[0], EXIT_FAILURE);
@@ -1219,7 +1245,7 @@ int main(int argc, char **argv)
     if (check_path) {
         if (capture_name || capture_side || native_profile_path || native_flow_socket ||
             native_evidence_dir || has_recent_flows || has_recent_ttl || check_native || workers || writer_cpus ||
-            conntrack_mode || policy_path || wan || zone >= 0 || has_limits || bpf_object || early_object ||
+            conntrack_mode || policy_path || wan || zone >= 0 || has_limits || bpf_object || early_object || interfaces.strict_wash ||
             tc_upload || tc_download || explicit_hooks || optind != argc
 #ifdef FPE_NATIVE_PARALLEL
             || fanout || ring_blocks || ring_retire_ms || worker_cpus
@@ -1256,9 +1282,26 @@ int main(int argc, char **argv)
         policy_close(&policy);
         return EXIT_FAILURE;
     }
+    policy.strict_wash = interfaces.strict_wash;
     const char *retention = getenv("FPE_RETENTION");
     const bool retention_enabled = !retention || strcmp(retention, "0");
-    policy_configure_retention(&policy, retention_enabled);
+    const char *retention_secs_env = getenv("FPE_RETENTION_SECONDS");
+    unsigned int retention_seconds = default_retain_seconds;
+    if (retention_secs_env && *retention_secs_env) {
+        if (retention_secs_env[strspn(retention_secs_env, "0123456789")]) {
+            fputs("Invalid FPE_RETENTION_SECONDS (expected 1-3600).\n", stderr);
+            policy_close(&policy);
+            return EXIT_FAILURE;
+        }
+        unsigned long parsed = strtoul(retention_secs_env, NULL, 10);
+        if (parsed < 1 || parsed > max_retain_seconds) {
+            fputs("Invalid FPE_RETENTION_SECONDS (expected 1-3600).\n", stderr);
+            policy_close(&policy);
+            return EXIT_FAILURE;
+        }
+        retention_seconds = (unsigned int)parsed;
+    }
+    policy_configure_retention(&policy, retention_enabled, retention_seconds);
 
     bool device_required = false, header_rules = false;
     const char *unsupported = policy.extended ? native_policy_check_paths(&policy, &device_required, &header_rules) : NULL;
@@ -1370,7 +1413,7 @@ int main(int argc, char **argv)
             close(directory);
             handoff.path = state_path;
             handoff_context = restart_context(&policy, &dpi_profile, capture_name, wan, tc_download,
-                                               &interfaces, retention_enabled, argc, argv);
+                                               &interfaces, retention_enabled, retention_seconds, argc, argv);
             if (handoff_context)
                 handoff.signature = json_object_to_json_string_ext(handoff_context, JSON_C_TO_STRING_PLAIN);
         }
@@ -1405,8 +1448,13 @@ int main(int argc, char **argv)
         }
         if (native_flow_socket) {
             live.query = native_query_open(native_flow_socket, capture_name, capture_side, live.dpi);
-            if (!live.query || (recent_flows && native_dpi_enable_recent(live.dpi, recent_flows, recent_ttl)))
+            if (!live.query)
                 goto done;
+            if (recent_flows && native_dpi_enable_recent(live.dpi, recent_flows, recent_ttl)) {
+                fprintf(stderr, "Warning: disabling Recent Flows (requested %u): memory allocation failed\n", recent_flows);
+                recent_flows = 0;
+                recent_fallback = "low_memory_oom";
+            }
         }
         if (native_check_status(getenv("FPE_STATUS_FILE")))
             goto done;
@@ -1446,7 +1494,8 @@ int main(int argc, char **argv)
         goto done;
     live.early_active = early.active;
     if (getenv("FPE_STATUS_FILE"))
-        live.applied = applied_runtime(&live, &dpi_profile, wan, (unsigned)zone, mark_ttl, retention_enabled);
+        live.applied = applied_runtime(&live, &dpi_profile, wan, (unsigned)zone, mark_ttl,
+                                       retention_enabled, retention_seconds);
 #ifdef FPE_NATIVE_PARALLEL
     if (workers > 1) {
         live.enforcer = enforcer;
@@ -1454,7 +1503,7 @@ int main(int argc, char **argv)
         result = run_parallel(&live, capture_name, fanout, workers, flow_limit, ring_blocks ? ring_blocks : 16,
                               ring_retire_ms ? ring_retire_ms : native_ring_retire_default_ms,
                               (uint16_t)zone, dpi_profile.document ? &dpi_profile.config : NULL, native_flow_socket,
-                              recent_flows, recent_ttl, placement, &handoff);
+                              recent_flows, recent_ttl, recent_fallback, placement, &handoff);
         goto done;
     }
 #endif
@@ -1467,7 +1516,7 @@ int main(int argc, char **argv)
         goto done;
     fprintf(stderr, "Native FPE ready on %s (%s), conntrack %s\n",
             capture_name, capture_side, native_conntrack_name(&live));
-    result = read_live(&capture, &live, placement, flow_limit, recent_flows, recent_ttl);
+    result = read_live(&capture, &live, placement, flow_limit, recent_flows, recent_ttl, recent_fallback);
     if (result == EXIT_SUCCESS && handoff.signature && conntrack_drain(tracker)) {
         perror("FPE could not reconcile pending lifecycle events for TC restart state");
         result = EXIT_FAILURE;

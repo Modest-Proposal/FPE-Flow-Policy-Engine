@@ -59,7 +59,7 @@ function defaults(page, options = {}) {
 		catch (error) { status.textContent = error.message || _('Could not update page defaults.'); }
 		finally { set.disabled = restore.disabled = false; }
 	}},label);
-	const set = action(_('Set as default'),async()=>{
+	const set = action(_('Save view defaults'),async()=>{
 		options.beforeSave?.();
 		const result = await setDefault(page, JSON.stringify(read(page)));
 		if (!result?.layout)
@@ -68,7 +68,7 @@ function defaults(page, options = {}) {
 		save(page, {});
 		status.textContent = _('Page defaults saved on the router.');
 	});
-	const restore = action(_('Restore defaults'),()=>{
+	const restore = action(_('Reset view'),()=>{
 		localStorage.removeItem(keys[page]);
 		localStorage.removeItem(keys[page] + '.router-default');
 		if (options.restore) options.restore();

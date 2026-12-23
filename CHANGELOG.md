@@ -2,22 +2,33 @@
 
 All notable changes to Flow Policy Engine (`fpe` and `luci-app-fpe`) are documented in this file.
 
+## [0.2.2] — 2026-12-22
+
+### Features & Improvements
+- **Recent Flows enabled by default (`256` flows, `300s` TTL):** Recent Flows now ships enabled out of the box with a low-memory startup guard and runtime OOM fallback. If disabled or degraded due to memory pressure, LuCI displays an amber status banner and `fpe-web` exposes matching `recent_fallback` metadata (with `POST`-only `/api/rpc`).
+- **Configurable global follow-up DSCP inheritance window (`retention_seconds`):** Exposed `option retention_seconds` (1–3,600 s) in `/etc/config/fpe`, `FPE_RETENTION_SECONDS` in `fped`, and the LuCI Settings UI, lowering the default reconnect inheritance window from `30s` to `15s` while keeping per-rule overrides intact.
+- **Parallel build & test acceleration:** Auto-scale `NDPI_BUILD_JOBS` via `nproc` in `fpe/openwrt/Makefile` and default `stock-qemu-layer3.py` to 4 vCPUs / 1024 MiB RAM.
+
+### Bug Fixes
+- **LuCI Settings hero card & service restart:** Fixed the Settings hero card reading `runtime.effective` and `runtime.marking` (with `runtime.tc_bpf` fallback) instead of a nonexistent `runtime.running` field, omitted disabled `retention_seconds` inputs on save, and added `restart` to the `luci.fpe service` allowlist in `fpe-rpc.uc`.
+- **Clean public build version formatting:** Format `FPE_BUILD_VERSION` as `$(PKG_VERSION)` when `PKG_RELEASE=1` (e.g., `0.2.2` instead of `0.2.2-r1`), keeping `fpe` and `luci-app-fpe` aligned at `0.2.2`.
+
 ## [0.2.1] — 2026-12-21
 
 ### Security & Hardening
-- **Pre-DPI conntrack admission & flood isolation:** Gate flow creation on conntrack confirmation before allocating `libnDPI` state (`ndpi_flow_malloc()` / `ndpi_detection_process_packet()`), backed by a bounded waiting pool, directional per-tuple cooldowns, and a rotating-miss budget. Fixes a `v0.2.0` `SIGSEGV` crash under concurrent legitimate traffic + high-rate rotating-tuple floods.
-- **Unprivileged runtime & least-privilege boundaries:** Package `fpe` with a dedicated `fpe:fpe` service account, drop `fped` to `fpe:fpe` retaining only `CAP_NET_ADMIN` + `CAP_BPF` with `NoNewPrivs=1`, move runtime status output into private `/var/run/fpe-native/enforcement.json`, and enforce `SO_PEERCRED` peer checks plus `O_NOFOLLOW`/ownership symlink guards on runtime files and sockets.
-- **Standalone CMake binary hardening:** Add `FPE_HARDENING` (default `ON`) enabling `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2` (optimized builds), PIE, and Full RELRO (`-Wl,-z,relro,-z,now`) for `fped` and `fpe-performance` without conflicting with OpenWrt SDK or BPF clang flags.
-- **Defense-in-depth fixes:** Replace shell-interpolated `tc` execution in `queue-stats.uc` with argv-based execution, enforce strict allowlist validation on `native_worker_cpus` / `native_writer_cpus` at both RPC and init boundaries, cap `parse_packet()` VLAN tag traversal at 2 tags (matching TC BPF), and raise `existing_status()` read preflight to 32 KiB for 8-worker status JSON.
+- **Pre-DPI conntrack admission & flood isolation (#272 Track A):** Gate flow creation on conntrack confirmation before allocating `libnDPI` state (`ndpi_flow_malloc()` / `ndpi_detection_process_packet()`), backed by a bounded waiting pool, per-tuple cooldowns, and a rotating-miss budget. Fixes a `v0.2.0` `SIGSEGV` crash under concurrent legitimate traffic + high-rate rotating-tuple floods.
+- **Unprivileged runtime & least-privilege boundaries (#272 Track B Stage 1):** Package `fpe` with `USERID:=fpe:fpe`, drop `fped` to `fpe:fpe` retaining only `CAP_NET_ADMIN` + `CAP_BPF` with `NoNewPrivs=1`, move runtime status output into private `/var/run/fpe-native/enforcement.json`, and enforce `SO_PEERCRED` peer checks plus `O_NOFOLLOW`/ownership symlink guards on runtime files and sockets.
+- **Standalone CMake binary hardening (#273):** Add `FPE_HARDENING` (default `ON`) enabling `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2` (optimized builds), PIE, and Full RELRO (`-Wl,-z,relro,-z,now`) for `fped` and `fpe-performance` without conflicting with OpenWrt SDK or BPF clang flags.
+- **Defense-in-depth fixes (#274):** Replace shell-interpolated `tc` execution in `queue-stats.uc` with argv-based execution, enforce strict allowlist validation on `native_worker_cpus` / `native_writer_cpus` at both RPC and init boundaries, cap `parse_packet()` VLAN tag traversal at 2 tags (matching TC BPF), and raise `existing_status()` read preflight to 32 KiB for 8-worker status JSON.
 
 ### Performance
-- **Static early-marking DPI exclusion:** Reuse the policy engine's unshadowed early-marking table in `native_dpi` (single-worker and parallel paths). Confirmed flows matching an unshadowed static early-marking rule (IPv4/IPv6 exact or CIDR, port ranges, TCP/UDP, or confirmed LAN `device` MAC) bypass `ndpi_flow_malloc()` and `ndpi_detection_process_packet()` completely while immediately installing bidirectional TC BPF `decisions` entries (preserving stock-kernel WAN download DSCP marking) and reporting cleanly in Live Flows and Evidence. Shadowed rules continue running full `libnDPI`.
+- **Static early-marking DPI bypass (#277):** Reuse `early_compile()`'s `#188`-sound unshadowed rule table in `native_dpi` (single-worker and parallel paths). Confirmed flows matching a static early-marking rule (IPv4/IPv6 exact or CIDR, port ranges, TCP/UDP, or confirmed LAN `device` MAC) bypass `ndpi_flow_malloc()` and `ndpi_detection_process_packet()` completely while immediately installing bidirectional TC BPF `decisions` entries (preserving stock-kernel WAN download DSCP marking) and reporting cleanly in Live Flows and Evidence. Shadowed rules continue running full `libnDPI`.
 
-### Benchmarks (`v0.2.0` → `v0.2.1`)
+### Benchmarks (`v0.2.0` -> `v0.2.1`)
 
 All measurements were collected in a reproducible isolated Linux network-namespace fixture (Release build, `FPE_HARDENING=ON`, `FPE_BUILD_BPF=ON`, `FPE_BUILD_MARK_CT=ON`, `FPE_NATIVE_PARALLEL=ON`, 3 repeats per scenario; values are **median (min–max)**).
 
-#### 1. Security Hardening & Flood Isolation (`v0.2.0` vs. `v0.2.1`)
+#### 1. Security Hardening & Flood Isolation (`v0.2.0` vs. `v0.2.1` pre-bypass integration)
 
 | Scenario | Build | CPU (ms) | Peak RSS (MiB) | Netlink Sends (`mnl_sendto`) | Classified | Skips | Drops |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -32,23 +43,23 @@ All measurements were collected in a reproducible isolated Linux network-namespa
 | Flood coexistence (64 DNS/53 + 20k 4,096-tuple flood, 1w) | `v0.2.0` | *`SIGSEGV` crash* | *crash* | *crash* | *crash* | *crash* | *crash* |
 | Flood coexistence (64 DNS/53 + 20k 4,096-tuple flood, 1w) | `v0.2.1` | **25.1** (24.4–26.3) | **18.4** (18.4–18.4) | 1,092 | **56 / 64** (43–57) | 0 | 0 |
 
-#### 2. Static Early-Marking DPI Exclusion (High-Churn Static-Marked Host)
+#### 2. Static Early-Marking DPI Bypass (`#277`, High-Churn Static-Marked Host)
 
 Simulated static-marked NAS/torrent host (`192.0.2.0/24`, UDP Bulk CS1 `dscp=8`, **1,024 flows × 16 packets** = 16,384 opaque UDP packets):
 
 | Mode | Build | CPU (ms) | Peak RSS (MiB) | `ndpi_flow_malloc` | `ndpi_detection_process_packet` | Verdicts Installed | Drops |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 1-worker | pre-bypass (`v0.2.1` security only) | 39.5 (35.7–51.7) | 20.0 (20.0–20.0) | 1,024 | 12,288 | 1,024 | 0 |
-| 1-worker | `v0.2.1` (with early DPI exclusion) | **31.2** (30.5–31.3) | 20.0 (19.9–20.0) | **0** (-100%) | **0** (-100%) | 1,024 | 0 |
-| 2-worker | pre-bypass (`v0.2.1` security only) | 52.7 (52.6–53.2) | 30.7 (30.7–30.8) | 1,024 | 12,288 | 1,024 | 0 |
-| 2-worker | `v0.2.1` (with early DPI exclusion) | **43.4** (42.7–44.3) | 30.8 (30.8–30.8) | **0** (-100%) | **0** (-100%) | 1,024 | 0 |
+| 1-worker | pre-`#277` (`main`) | 39.5 (35.7–51.7) | 20.0 (20.0–20.0) | 1,024 | 12,288 | 1,024 | 0 |
+| 1-worker | `v0.2.1` (`#277`) | **31.2** (30.5–31.3) | 20.0 (19.9–20.0) | **0** (-100%) | **0** (-100%) | 1,024 | 0 |
+| 2-worker | pre-`#277` (`main`) | 52.7 (52.6–53.2) | 30.7 (30.7–30.8) | 1,024 | 12,288 | 1,024 | 0 |
+| 2-worker | `v0.2.1` (`#277`) | **43.4** (42.7–44.3) | 30.8 (30.8–30.8) | **0** (-100%) | **0** (-100%) | 1,024 | 0 |
 
-*(With 1,024 static-marked flows concurrently active in a 4-packet/flow burst, Peak RSS also drops by **-0.5 MiB** on both 1-worker `20.5 → 20.0 MiB` and 2-worker `31.3 → 30.8 MiB`. Live stock-kernel `fpe-mark.bpf.o` verification confirmed 16/16 LAN upload + 16/16 WAN download replies marked DSCP 8 with 0 `libnDPI` allocations or inspections.)*
+*(With 1,024 static-marked flows concurrently active in a 4-packet/flow burst, Peak RSS also drops by **-0.5 MiB** on both 1-worker `20.5 → 20.0 MiB` and 2-worker `31.3 → 30.8 MiB`, eliminating the ~2.5 KiB `ndpi_flow_struct` allocation per flow. Live stock-kernel `fpe-mark.bpf.o` verification confirmed 16/16 LAN upload + 16/16 WAN download replies marked DSCP 8 with 0 `libnDPI` allocations or inspections.)*
 
-## [0.2.0] — 2026-12-20
+## [0.2.0] — Initial Public Release
 
 - Direct embedded pinned `libnDPI` (`c8443f9747efa204fe8673f1fae99f462267d1f5`) with native TC BPF/TCX DSCP enforcement (`fpe-mark.bpf.o` stock default + optional enhanced `mark_ct.bpf.o` bidirectional early marking).
 - Stock OpenWrt 25.12.6 out-of-the-box support with zero enhanced-only dependencies (`libbpf1`, `libc`, `libjson-c5`, `libmnl0`), `libmnl` conntrack integration, and pure Linux `TPACKET_V3` capture (zero `libpcap` dependency).
-- Policy v2 with IPv4/IPv6 exact and CIDR matching, port ranges, sound early-marking compilation, and BPF linear fast path.
+- Policy v2 with IPv4/IPv6 exact and CIDR matching, port ranges, `#188`-sound early-marking compilation, and BPF linear fast path.
 - Modern offline `luci-app-fpe` UI (`Apache-2.0`): Live Flows (17 DPI columns, directional DSCP, Inspector, Recent Flows), Rules (drag-and-drop minimal-diff priority reordering, early-marking eligibility cues), CAKE Queues, Settings, demand-driven diagnostics, on-demand native DPI evidence capture (Start/Stop/Resume/Download/Delete), and timed performance reports.
 - Complete first-party licensing (`GPL-2.0-or-later` / `GPL-3.0-or-later` effective binary with static `libnDPI`, `Apache-2.0` for `luci-app-fpe`) and `THIRD-PARTY-NOTICES.md`.

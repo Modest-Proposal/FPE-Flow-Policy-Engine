@@ -57,9 +57,9 @@ cfg_native_flow_query=1
 cfg_tc_upload=eth8
 cfg_tc_wan=eth7
 reload_service
-grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-profile /etc/fpe/dpi.json --check-native$' "$trace"
+grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --check-native$' "$trace"
 sed -n '/^fped /{p;q;}' "$trace" | grep -q -- '--check-native$'
-grep -q "^command $work/fped --native-capture eth8 .*--native-profile /etc/fpe/dpi.json$" "$trace"
+grep -q "^command $work/fped --native-capture eth8 .*--native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json$" "$trace"
 grep -q '^no_new_privs 1$' "$trace"
 grep -q '^command .* --user fpe ' "$trace"
 grep -q 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' "$trace"
@@ -156,6 +156,18 @@ if check_runtime native_conntrack_mode=unknown; then exit 1; fi
 ! grep -Eq '^stop$|^command ' "$trace"
 
 : > "$trace"
+check_runtime strict_wash=0
+! grep -q -- '--tc-strict-wash' "$trace"
+check_runtime strict_wash=1
+grep -q -- '--tc-strict-wash .*--check-native$' "$trace"
+: > "$trace"
+if check_runtime strict_wash=2; then exit 1; fi
+! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+cfg_strict_wash=1
+reload_service
+grep -q '^command .*--tc-strict-wash' "$trace"
+cfg_strict_wash=0
+: > "$trace"
 check_runtime early_marking=1
 grep -q -- "--tc-early-object $work/mark_ct.bpf.o .*--check-native$" "$trace"
 test "$cfg_early_marking" = 0
@@ -202,4 +214,22 @@ if reload_service; then exit 1; fi
 ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
 cfg_backend=tc-bpf
 
-echo 'Native-only launch, retired-mode rejection, capability gating, candidate preflight, conntrack/early_marking flags and saved parallel settings passed.'
+# Configurable global default retention_seconds (1-3600; default 15).
+: > "$trace"
+reload_service
+grep -q 'FPE_RETENTION_SECONDS=15' "$trace"
+: > "$trace"
+cfg_retention_seconds=10
+reload_service
+grep -q 'FPE_RETENTION_SECONDS=10' "$trace"
+: > "$trace"
+check_runtime retention_seconds=12
+grep -q -- '--check-native$' "$trace"
+for bad_ret in 0 3601 abc -5 ''; do
+    : > "$trace"
+    if check_runtime retention_seconds="$bad_ret"; then exit 1; fi
+    ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+done
+unset cfg_retention_seconds
+
+echo 'Native-only launch, retired-mode rejection, capability gating, candidate preflight, conntrack/early_marking flags, retention_seconds and saved parallel settings passed.'

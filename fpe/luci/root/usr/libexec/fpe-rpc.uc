@@ -139,10 +139,10 @@ function savePolicy(args) {
 }
 
 const defaults = {
-    fpe: { enabled: '0', wan: '', zone: '0', flow_limit: '8192', mark_ttl: '300', retention: '1' }
+    fpe: { enabled: '0', wan: '', zone: '0', flow_limit: '8192', mark_ttl: '300', retention: '1', retention_seconds: '15' }
 };
 const numericLimits = {
-    zone: [0, 65535], flow_limit: [1, 65536], mark_ttl: [1, 3600]
+    zone: [0, 65535], flow_limit: [1, 65536], mark_ttl: [1, 3600], retention_seconds: [1, 3600]
 };
 
 function interfaceList(value) {
@@ -370,9 +370,9 @@ function readMetrics() {
 
 const nativeDefaults = {
     dpi_source: 'native', native_capture: '', native_capture_side: 'lan',
-    native_conntrack_mode: '', early_marking: '0', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
+    native_conntrack_mode: '', early_marking: '0', strict_wash: '0', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
     native_worker_cpus: '', native_writer_cpus: '',
-    native_flow_query: '0', native_evidence: '0', native_recent_flows: '0', native_recent_ttl: '300', live_source: 'native'
+    native_flow_query: '0', native_evidence: '0', native_recent_flows: '256', native_recent_ttl: '300', live_source: 'native'
 };
 const nativeSocket = '/var/run/fpe-native/flows.sock';
 const runtimeLock = '/var/run/fpe-runtime-settings.lock';
@@ -425,6 +425,7 @@ function runtimeSettings(uci, state, backend) {
     const marking = (effective || tc) ? {
         mode: effective?.marking_mode ?? tc?.marking_mode ?? null,
         early_reason: tc?.early_reason ?? null,
+        strict_wash: tc?.strict_wash ?? effective?.applied?.strict_wash ?? null,
         early_rules: tc?.early_rules ?? null
     } : null;
     const running_source = !state.running ? 'stopped' :
@@ -582,6 +583,7 @@ function saveNativeRuntime(v) {
         return { error: 'Native DPI requires TC BPF enforcement and an installed FPE build with native capture.' };
     if (!interfaceName(v.native_capture) || index(['lan', 'wan'], v.native_capture_side) < 0 ||
         (v.native_conntrack_mode != null && index(['', 'standard', 'timestamp'], v.native_conntrack_mode) < 0) ||
+        (v.strict_wash != null && index(['0', '1'], v.strict_wash) < 0) ||
         (v.early_marking != null && index(['0', '1'], v.early_marking) < 0) ||
         !numberInRange(v.native_workers, 1, 8) || !match(v.native_workers, /^[1-8]$/) ||
         index(['0', '1'], v.native_flow_query) < 0 ||
@@ -589,7 +591,7 @@ function saveNativeRuntime(v) {
         (v.native_recent_flows != null && !numberInRange(v.native_recent_flows, 0, 512)) ||
         (v.native_recent_ttl != null && !numberInRange(v.native_recent_ttl, 0, 3600)) ||
         !validCpuList(v.native_writer_cpus, false, 512))
-        return { error: 'Check the capture interface, capture side, conntrack mode, early marking, worker count, writer CPU list and Live Flows settings.' };
+        return { error: 'Check the capture interface, capture side, conntrack mode, early marking, strict wash, worker count, writer CPU list and Live Flows settings.' };
     if (v.native_recent_flows != null)
         v.native_recent_flows = sprintf('%d', int(v.native_recent_flows, 10));
     if (v.native_recent_ttl != null)
@@ -781,6 +783,8 @@ function saveSettings(args) {
             return init('fpe', 'limits_supported');
         if (key == 'retention')
             return v.retention != null;
+        if (key == 'retention_seconds')
+            return v.retention_seconds != null;
         return true;
     });
     for (let option in supported) {
@@ -800,10 +804,10 @@ function saveSettings(args) {
 
 function service(args) {
     const name = args.name, action = args.action;
-    if (index(services, name) < 0 || index(['start', 'stop', 'enable', 'disable'], action) < 0 ||
+    if (index(services, name) < 0 || index(['start', 'stop', 'restart', 'enable', 'disable'], action) < 0 ||
         !serviceState(name).installed)
         return { error: 'Invalid service action.' };
-    if (action == 'start' && cursor().get(name, 'main', 'enabled') != '1')
+    if ((action == 'start' || action == 'restart') && cursor().get(name, 'main', 'enabled') != '1')
         return { error: 'Allow the service in Settings before starting it.' };
     return init(name, action) ? { ok: true } : { error: 'The service action failed. Check the system log.' };
 }
@@ -837,7 +841,16 @@ function readFlows(args) {
     if (args.watch === false)
         return { source: 'native' };
     const feed = args.feed == 'recent' ? 'recent' : 'active';
-    return { source: 'native', ...nativePage(nativeSocket, args.native_cursor ?? '', feed, args.native_projection === true) };
+    const reply = { source: 'native', ...nativePage(nativeSocket, args.native_cursor ?? '', feed, args.native_projection === true) };
+    if (feed == 'recent' && (args.native_cursor ?? '') == '') {
+        const rt = readStatus().status?.native_runtime;
+        if (rt?.recent_fallback) {
+            reply.recent_fallback = rt.recent_fallback;
+            if (rt.recent_flows != null)
+                reply.recent_flows = rt.recent_flows;
+        }
+    }
+    return reply;
 }
 
 function inspectFlow(args) {

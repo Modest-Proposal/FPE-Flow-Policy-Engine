@@ -1,0 +1,36 @@
+[Unit]
+Description=Flow Policy Engine (fped)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=fpe
+RuntimeDirectoryMode=0700
+Environment=FPE_STATUS_FILE=/run/fpe/status.json
+Environment=FPE_RESTART_STATE=/run/fpe/restart.state
+EnvironmentFile=-/etc/default/fped
+ExecStartPre=/usr/sbin/fped --check-native \
+  --policy /etc/fpe/policy.json \
+  --native-capture ${FPE_CAPTURE_IFACE:-br-lan} \
+  --native-capture-side ${FPE_CAPTURE_SIDE:-lan} \
+  --native-conntrack-mode ${FPE_CONNTRACK_MODE:-standard} \
+  --wan-interface ${FPE_WAN_IFACE:-eth0} \
+  --conntrack-zone ${FPE_CONNTRACK_ZONE:-0} \
+  --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o
+ExecStart=/usr/sbin/fped \
+  --user fpe \
+  --policy /etc/fpe/policy.json \
+  --native-capture ${FPE_CAPTURE_IFACE:-br-lan} \
+  --native-capture-side ${FPE_CAPTURE_SIDE:-lan} \
+  --native-conntrack-mode ${FPE_CONNTRACK_MODE:-standard} \
+  --wan-interface ${FPE_WAN_IFACE:-eth0} \
+  --conntrack-zone ${FPE_CONNTRACK_ZONE:-0} \
+  --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
+  --native-flow-socket /run/fpe/flows.sock \
+  --native-recent-flows 256
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

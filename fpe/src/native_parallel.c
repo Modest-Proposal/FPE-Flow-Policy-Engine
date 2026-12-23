@@ -89,7 +89,7 @@ struct native_parallel {
     const char *device;
     const uint8_t *capture_mac;
     unsigned count, recent_limit, recent_ttl;
-    bool wan, standard_conntrack, watch_failed;
+    bool wan, standard_conntrack, watch_failed, recent_oom;
     int commands[2], replies[2];
     unsigned query_owner;
     bool query_start, query_recent, query_projection;
@@ -270,8 +270,10 @@ static enum native_dpi_admission admit(void *data, const struct flow_tuple *tupl
     return dpi_bind;
 }
 
-static bool same_verdict(const struct rule *left, const struct rule *right)
+static bool same_verdict(const struct rule *left, const struct rule *right, bool strict_wash)
 {
+    if (strict_wash && (left && left->observe) != (right && right->observe))
+        return false;
     const struct policy_verdict a = policy_verdict_for(left), b = policy_verdict_for(right);
     return a.mark == b.mark && (!a.mark || (a.dscp == b.dscp && a.preserve == b.preserve &&
         a.retain == b.retain && a.retain_seconds == b.retain_seconds));
@@ -339,7 +341,7 @@ static int classify(void *data, const struct native_dpi_event *event)
      * deadline can change even when the packet marking verdict stays the same. */
     const bool refresh_retention = event->kind == dpi_revision &&
         rule && !rule->observe && rule->retain && rule->retain_seconds;
-    if (binding->last_verdict && same_verdict(selected(policy, binding->last_verdict - 1), rule) &&
+    if (binding->last_verdict && same_verdict(selected(policy, binding->last_verdict - 1), rule, policy->strict_wash) &&
         !refresh_retention) {
         if (ev_gen)
             native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
@@ -542,6 +544,11 @@ static int request_page(struct native_parallel *parallel, struct json_object *ro
 bool native_parallel_recent_enabled(const struct native_parallel *parallel)
 {
     return parallel && parallel->recent_limit > 0;
+}
+
+bool native_parallel_recent_oom(const struct native_parallel *parallel)
+{
+    return parallel && parallel->recent_oom;
 }
 
 int native_parallel_page_feed(struct native_parallel *parallel, bool start, bool recent, bool projection,
@@ -775,8 +782,13 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
         goto error;
     parallel->workers = native_workers_start(device, selector, count, capacity, blocks, ring_retire_ms,
                                              config, callbacks, placement);
-    if (parallel->workers)
+    if (parallel->workers) {
+        if (native_workers_recent_oom(parallel->workers)) {
+            parallel->recent_limit = 0;
+            parallel->recent_oom = true;
+        }
         return parallel;
+    }
 error:;
     int saved = errno;
     native_parallel_close(parallel);

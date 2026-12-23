@@ -134,5 +134,15 @@ int main(void)
     assert(map.id == 4 && !enforcer_stats(e).provisional);
 
     assert(retains > 0);
+    assert(enforcer_apply(e, &live, classification_observe, false, 0, 0, false, 0) == 1 && !map.id);
+    assert(!enforcer_close(e));
+
+    struct tc_interfaces interfaces = { .strict_wash = true };
+    e = enforcer_open_tc(NULL, NULL, &interfaces, NULL, 1, 30, false);
+    assert(e);
+    assert(classify(e, 26, 30) == 1);
+    assert(enforcer_apply(e, &live, classification_observe, false, 0, 0, false, 0) == 1);
+    assert(map.id == live.id && map.dscp == tc_observe);
+    assert(enforcer_connection_destroyed(e, &live) == 1 && !map.id && !enforcer_stats(e).provisional);
     assert(!enforcer_close(e));
 }

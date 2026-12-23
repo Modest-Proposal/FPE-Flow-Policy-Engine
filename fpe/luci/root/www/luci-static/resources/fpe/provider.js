@@ -2,6 +2,7 @@
 'use strict';
 'require baseclass';
 'require rpc';
+'require fpe.cake as cake';
 'require fpe.flowrules as flowrules';
 
 const getHostHints=rpc.declare({object:'luci-rpc',method:'getHostHints'});
@@ -34,7 +35,7 @@ let hosts;
 const snapshots = {active:{}, recent:{}};
 let nativeRules=[];
 
-function url(page) { return L.url('admin','services','fpe',...(page?[page]:[])); }
+function url(page) { return L.url('admin','network','fpe',...(page?[page]:[])); }
 function liveUrl(device, exact=true) {
 	return url('')+(device?'?'+(exact?'device':'search')+'='+encodeURIComponent(device):'');
 }
@@ -156,7 +157,9 @@ function forgetIncompatible(native, page) {
 }
 
 async function readNative(feed, first, deadline, previous) {
-	const unavailable = native_state => ({source:'native',feed,native_state,rows:[]});
+	const recent_fallback = first?.recent_fallback || null;
+	const recent_flows = first?.recent_flows ?? null;
+	const unavailable = native_state => ({source:'native',feed,native_state,recent_fallback,recent_flows,rows:[]});
 	if (feed !== 'active' && feed !== 'recent') return unavailable('unsupported');
 	const recent = feed === 'recent';
 
@@ -204,7 +207,7 @@ async function readNative(feed, first, deadline, previous) {
 			rows.set(row.id,{row,sampledAt,previous});
 		}
 		if (page.cursor===null)
-			return {source:'native',feed,instance,device,side,connected:true,native_state:'ready',projected,rows};
+			return {source:'native',feed,instance,device,side,connected:true,native_state:'ready',projected,recent_fallback,recent_flows,rows};
 		if (typeof page.cursor!=='string' || !page.cursor.startsWith(instance+'-') || token===page.cursor)
 			return unavailable('invalid_reply');
 		token = page.cursor;
@@ -249,9 +252,13 @@ async function snapshot(feed, mode) {
 			if (['source_changed','disabled','unsupported'].includes(data.native_state))
 				store.snapshot = null;
 			store.failure = data.native_state;
-			return {snapshot:store.snapshot,failure:store.failure};
+			store.recent_fallback = data.recent_fallback || null;
+			store.recent_flows = data.recent_flows ?? null;
+			return {snapshot:store.snapshot,failure:store.failure,recent_fallback:store.recent_fallback,recent_flows:store.recent_flows};
 		}
 		store.failure = null;
+		store.recent_fallback = data.recent_fallback || null;
+		store.recent_flows = data.recent_flows ?? null;
 		store.snapshot={data,index,normalized:new Map(),fetched:Date.now()};
 		return {snapshot:store.snapshot};
 	}).catch(error=>{
@@ -296,6 +303,7 @@ function nativeRow({row}, snap, nets) {
 		upload:oriented?(fromLan?forward:reverse):null,download:oriented?(fromLan?reverse:forward):null,
 		lifetime_bytes:forward+reverse,traffic:forward+reverse,first_seen:row.first_seen_us/1000,
 		last_seen:row.last_seen_us/1000,stored_dscp:null,ct_mark:null,
+		decision:row.decision,
 		mark_status:'unavailable',dscp_comparison:'unavailable',policy_dscp:null
 	};
 }
@@ -411,12 +419,35 @@ function firstRanks(rows, count, compare) {
 	return heap.sort(compare);
 }
 
+const TIN_KEYS = ['bulk', 'best-effort', 'video', 'voice'];
+function flowTinKey(flow) {
+	if (flow.decision?.action === 'mark' && Number.isInteger(flow.decision.requested_dscp)) {
+		const idx = cake.codeTin('diffserv4', flow.decision.requested_dscp);
+		return TIN_KEYS[idx != null ? idx : 1] || 'best-effort';
+	}
+	for (const key of ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'observed_dscp', 'stored_dscp']) {
+		if (Number.isInteger(flow[key]) && flow[key] >= 0 && flow[key] <= 63) {
+			const idx = cake.codeTin('diffserv4', flow[key]);
+			return TIN_KEYS[idx != null ? idx : 1] || 'best-effort';
+		}
+	}
+	return 'best-effort';
+}
+function tinCountsFor(rows) {
+	const counts = { all: rows.length, voice: 0, video: 0, 'best-effort': 0, bulk: 0 };
+	for (const flow of rows) {
+		const key = flowTinKey(flow);
+		if (key in counts) counts[key]++;
+	}
+	return counts;
+}
+
 async function queryFlows(limit,offset,query,rule,mode) {
-	const {snapshot:snap,failure,error}=await snapshot(query.feed==='recent'?'recent':'active',mode);
+	const {snapshot:snap,failure,error,recent_fallback,recent_flows}=await snapshot(query.feed==='recent'?'recent':'active',mode);
 	// Only Live Flows can visibly label and navigate a past population.
 	if (failure && (!snap || !mode)) {
 		if (error) throw error;
-		return {source:'native',native_state:failure};
+		return {source:'native',native_state:failure,recent_fallback:recent_fallback||null,recent_flows:recent_flows??null};
 	}
 	const native=snap.data.source==='native';
 	if (native)
@@ -427,7 +458,7 @@ async function queryFlows(limit,offset,query,rule,mode) {
 		protocol:'ip_protocol',family:'ip_family',scope:'scope',...(native?{}:{dscp:'stored_dscp'}),policy_dscp:'policy_dscp',
 		mark_status:'mark_status',dscp_comparison:'dscp_comparison'};
 	const entries=Object.entries(exact).filter(([key])=>query[key]);
-	const matching=rows.filter(flow=>
+	const preTin=rows.filter(flow=>
 		(!search||searchText(flow,search)) &&
 		entries.every(([key,field])=>String(flow[field]??'')===query[key]) &&
 		(!native||!query.dscp||String(flow.forward_dscp??'')===query.dscp||String(flow.reverse_dscp??'')===query.dscp) &&
@@ -439,6 +470,9 @@ async function queryFlows(limit,offset,query,rule,mode) {
 		(!query.hide_icmp||![1,58].includes(flow.ip_protocol)) &&
 		(!query.hide_missing||flow.ip_protocol&&(native?flow.observed_source&&flow.observed_destination:flow.local_ip&&flow.other_ip)) &&
 		(!rule||flowrules.test(rule,native?nativeDisplay(flow,snap.data):flow)===true));
+	const tinCounts=tinCountsFor(preTin);
+	const tinFilter=query.tin && query.tin!=='all' ? query.tin : '';
+	const matching=tinFilter ? preTin.filter(flow=>flowTinKey(flow)===tinFilter) : preTin;
 	const direction=query.direction==='asc'?1:-1;
 	const key=native && query.sort==='stored_dscp' ? 'observed_dscp' :
 		native && ['policy_dscp','ct_mark','mark_status','dscp_comparison'].includes(query.sort) ?
@@ -456,10 +490,12 @@ async function queryFlows(limit,offset,query,rule,mode) {
 	const ranked = snap.data.projected ? firstRanks(matching,offset+limit,compare) : matching.sort(compare);
 	const page=ranked.slice(offset,offset+limit);
 	return {source:snap.data.source,native_state:failure?'stale':snap.data.native_state,stale_reason:failure,
+		recent_fallback:snap.data.recent_fallback||null,recent_flows:snap.data.recent_flows??null,
 		instance:snap.data.instance,capture_side:snap.data.side,capture_device:snap.data.device,
 		agent_connected:!failure && snap.data.connected, generated_at:snap.fetched, offset, total:matching.length,
 		all_total:rows.length,retention:snap.data.retention,prefix_count:prefixCount,truncated:offset+limit<matching.length,
-		flows:native?page.map(flow=>nativeDisplay(flow,snap.data)):page,facets:facets(rows),summary_all:summary(rows),summary_matching:summary(matching)};
+		flows:native?page.map(flow=>nativeDisplay(flow,snap.data)):page,facets:facets(rows),
+		tin_counts:tinCounts,summary_all:summary(rows),summary_matching:summary(matching)};
 }
 
 async function readPolicy() {
@@ -476,12 +512,17 @@ async function writePolicy(rules,revision) {
 	if(!reply||reply.error) throw Error(reply?.error||'Could not save FPE policy.');
 	return reply;
 }
+let cachedPrefixes;
 async function lanPrefixes() {
-	try {
-		const data=await lanStatus();
-		return [...new Set([...(data['ipv4-address']||[]),...(data['ipv6-address']||[]),
-			...(data['ipv6-prefix-assignment']||[])].map(entry=>entry.address+'/'+entry.mask))].join(',');
-	} catch { return ''; }
+	if (cachedPrefixes) return cachedPrefixes;
+	cachedPrefixes = lanStatus().then(data => [...new Set([
+		...(data['ipv4-address']||[]),...(data['ipv6-address']||[]),
+		...(data['ipv6-prefix-assignment']||[])
+	].map(entry=>entry.address+'/'+entry.mask))].join(',')).catch(() => {
+		cachedPrefixes = null;
+		return '';
+	});
+	return cachedPrefixes;
 }
 async function nativeDetail(flow) {
     const separator=flow.digest.indexOf(':');
@@ -501,10 +542,34 @@ async function nativeDetail(flow) {
     return reply;
 }
 async function applicationSuggestions() {
-	return [];
+	const prefixes = await lanPrefixes();
+	const [active, recent] = await Promise.all([
+		queryFlows(1, 0, {feed: 'active', prefixes}).catch(() => null),
+		queryFlows(1, 0, {feed: 'recent', prefixes}).catch(() => null)
+	]);
+	const names = new Set();
+	for (const reply of [active, recent]) {
+		for (const name of Object.keys(reply?.facets?.applications || {})) {
+			if (name && name.toLowerCase() !== 'unknown')
+				names.add(name);
+		}
+	}
+	return [...names].sort((a, b) => a.localeCompare(b));
 }
-async function deviceChoices() { return (await queryFlows(1,0,{})).facets?.devices || {}; }
-function reviewFlows(offset,search) { return queryFlows(24,offset,{feed:'recent',search,sort:'last_seen',direction:'desc'}); }
+async function deviceChoices() {
+	const prefixes = await lanPrefixes();
+	return (await queryFlows(1,0,{prefixes})).facets?.devices || {};
+}
+async function sampleReviewFlows(limit,offset,extra = {}) {
+	const prefixes = await lanPrefixes();
+	const recent = await queryFlows(limit,offset,{feed:'recent',sort:'last_seen',direction:'desc',prefixes,...extra});
+	if (recent && recent.native_state !== 'disabled' && Array.isArray(recent.flows))
+		return { ...recent, sampled_feed: 'recent', recent_disabled: false };
+	const active = await queryFlows(limit,offset,{feed:'active',sort:'last_seen',direction:'desc',prefixes,...extra});
+	return { ...active, flows: Array.isArray(active?.flows) ? active.flows : [], sampled_feed: 'active',
+		recent_disabled: recent?.native_state === 'disabled' };
+}
+function reviewFlows(offset,search) { return sampleReviewFlows(24,offset,{search}); }
 function decision(flow) { return flowrules.decision(nativeRules,flow); }
 
-return baseclass.extend({fields,scopes,url,liveUrl,deviceUrl,deviceChoices,lanPrefixes,queryFlows,reviewFlows,nativeDetail,applicationSuggestions,readPolicy,writePolicy,getMetrics,decision});
+return baseclass.extend({fields,scopes,url,liveUrl,deviceUrl,deviceChoices,lanPrefixes,queryFlows,sampleReviewFlows,reviewFlows,nativeDetail,applicationSuggestions,readPolicy,writePolicy,getMetrics,decision});

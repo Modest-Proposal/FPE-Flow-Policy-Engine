@@ -74,8 +74,10 @@ static int load_extended(struct policy *policy, const char *contents, size_t len
     return 0;
 }
 
-void policy_configure_retention(struct policy *policy, bool enabled)
+void policy_configure_retention(struct policy *policy, bool enabled, unsigned int default_seconds)
 {
+    const unsigned int window = (default_seconds >= 1 && default_seconds <= max_retain_seconds) ?
+        default_seconds : default_retain_seconds;
     policy->retention = false;
     policy->legacy_retention = false;
     for (int i = 0; i < policy->rule_count; ++i) {
@@ -83,7 +85,7 @@ void policy_configure_retention(struct policy *policy, bool enabled)
         rule->retain = !rule->observe && (rule->retention_mode == retention_on ||
             (rule->retention_mode == retention_default && enabled));
         if (rule->retention_mode == retention_default)
-            rule->retain_seconds = default_retain_seconds;
+            rule->retain_seconds = window;
         policy->retention |= rule->retain;
         policy->legacy_retention |= rule->retain && !rule->retain_seconds;
     }

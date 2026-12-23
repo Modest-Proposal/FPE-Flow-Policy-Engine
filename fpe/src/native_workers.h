@@ -60,6 +60,7 @@ struct native_workers *native_workers_start(const char *device, const char *sele
     struct native_placement *placement);
 int native_workers_check_selector(const char *selector);
 int native_workers_failure_fd(const struct native_workers *group);
+bool native_workers_recent_oom(const struct native_workers *group);
 /* Request a one-shot owner sample without blocking, check readiness, and consume it. */
 void native_workers_request_sample(struct native_workers *group);
 bool native_workers_samples_ready(const struct native_workers *group);

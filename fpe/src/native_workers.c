@@ -39,6 +39,7 @@ struct native_workers {
     struct ndpi_global_context *global;
     int stop;
     unsigned count;
+    bool recent_oom;
     uint64_t sample_gen;
     struct worker owners[native_worker_max];
 };
@@ -335,6 +336,11 @@ int native_workers_failure_fd(const struct native_workers *group)
     return group->stop;
 }
 
+bool native_workers_recent_oom(const struct native_workers *group)
+{
+    return group && group->recent_oom;
+}
+
 struct native_workers *native_workers_start(const char *device, const char *selector,
     unsigned count, unsigned flows, unsigned blocks, unsigned ring_retire_ms,
     const struct native_dpi_config *config, const struct native_worker_callbacks *callbacks,
@@ -392,10 +398,13 @@ struct native_workers *native_workers_start(const char *device, const char *sele
                                               owner->callbacks.lifecycle, owner->callbacks.lifecycle_context);
         if (owner->callbacks.query) {
             native_dpi_enable_queries(owner->dpi);
-            if (owner->callbacks.recent_limit &&
+            if (owner->callbacks.recent_limit && !group->recent_oom &&
                 native_dpi_enable_recent(owner->dpi, owner->callbacks.recent_limit, owner->callbacks.recent_ttl)) {
-                errno = ENOMEM;
-                goto error;
+                group->recent_oom = true;
+                for (unsigned j = 0; j < i; ++j)
+                    native_dpi_enable_recent(group->owners[j].dpi, 0, 0);
+                fprintf(stderr, "Native Recent Flows disabled: insufficient memory for %u-flow buffer on worker %u; continuing with Active Flows only\n",
+                        owner->callbacks.recent_limit, i);
             }
         }
         if (owner->callbacks.retain_mac)

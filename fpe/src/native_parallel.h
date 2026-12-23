@@ -24,6 +24,7 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
     const struct early_table *early_table, struct native_evidence *evidence);
 int native_parallel_step(struct native_parallel *parallel, native_parallel_apply apply, void *context, struct native_query *query, bool sampling);
 bool native_parallel_recent_enabled(const struct native_parallel *parallel);
+bool native_parallel_recent_oom(const struct native_parallel *parallel);
 int native_parallel_page(struct native_parallel *parallel, bool start, struct json_object *rows);
 int native_parallel_page_feed(struct native_parallel *parallel, bool start, bool recent, bool projection,
                               struct json_object *rows);

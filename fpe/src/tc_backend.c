@@ -22,24 +22,68 @@ enum { tcx_ingress = 46, tcx_egress = 47, max_keys = 4 };
 
 struct ingress_hook {
     char name[IF_NAMESIZE];
-    unsigned int index;
+    unsigned int index, master;
     int link, error;
     bool lan;
 };
 
 struct tc_backend {
     struct bpf_object *object;
+    struct bpf_program *legacy, *lan_marker, *wan_marker;
     const char *early_reason;
     int generation;
     unsigned early_count;
+    bool strict_wash;
     int uplink, downlink, map, packet_map;
     unsigned int wan_index, upload_index, download_index;
     bool upload_ingress, download_egress;
     int lan_program, wan_program;
-    unsigned int hook_count;
+    unsigned int hook_count, upload_count, lan_domain;
     struct ingress_hook hooks[2 * tc_interface_limit];
     char wan[IF_NAMESIZE], upload[IF_NAMESIZE], download[IF_NAMESIZE];
 };
+
+static unsigned int bridge_master_index(const char *name)
+{
+    char path[128], buf[32];
+    int len = snprintf(path, sizeof(path), "/sys/class/net/%s/master/bridge", name);
+    if (len <= 0 || (size_t)len >= sizeof(path) || access(path, F_OK) != 0)
+        return 0;
+    len = snprintf(path, sizeof(path), "/sys/class/net/%s/master/ifindex", name);
+    if (len <= 0 || (size_t)len >= sizeof(path))
+        return 0;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    bool ok = fgets(buf, sizeof(buf), f) != NULL;
+    fclose(f);
+    if (!ok)
+        return 0;
+    char *end = NULL;
+    unsigned long value = strtoul(buf, &end, 10);
+    if (!end || end == buf || (*end != '\n' && *end != '\0') || !value || value > 0xffffffffUL)
+        return 0;
+    return (unsigned int)value;
+}
+
+static int hook_domain_error(const struct tc_backend *backend, unsigned int idx,
+                             unsigned int index, unsigned int master)
+{
+    for (unsigned int j = 0; j < backend->hook_count; ++j) {
+        if (j == idx)
+            continue;
+        const struct ingress_hook *other = &backend->hooks[j];
+        if (!other->index)
+            continue;
+        if ((master && other->index == master) || (other->master && other->master == index))
+            return EINVAL;
+    }
+    if (backend->hooks[idx].lan && backend->upload_count > 1) {
+        if (!master || (backend->lan_domain && master != backend->lan_domain))
+            return EXDEV;
+    }
+    return 0;
+}
 
 static bool add_ingress(struct tc_backend *backend, const char *name, bool lan)
 {
@@ -60,26 +104,50 @@ static void sync_ingress(struct tc_backend *backend)
     for (unsigned int i = 0; i < backend->hook_count; ++i) {
         struct ingress_hook *hook = &backend->hooks[i];
         unsigned int index = if_nametoindex(hook->name);
+        unsigned int master = index ? bridge_master_index(hook->name) : 0;
         bool changed = index != hook->index;
-        if (changed && hook->link >= 0) {
+        bool domain_changed = hook->lan && backend->upload_count > 1 && master != hook->master;
+        if ((changed || domain_changed) && hook->link >= 0) {
             close(hook->link);
             hook->link = -1;
-            fprintf(stderr, "FPE TC BPF detached from %s (device changed)\n", hook->name);
+            fprintf(stderr, "FPE TC BPF detached from %s (%s)\n", hook->name,
+                    changed ? "device changed" : "attachment domain changed");
         }
         hook->index = index;
+        hook->master = master;
         if (!index)
             hook->error = 0;
-        if (!index || hook->link >= 0)
+    }
+    for (unsigned int i = 0; i < backend->hook_count; ++i) {
+        struct ingress_hook *hook = &backend->hooks[i];
+        if (!hook->index)
+            continue;
+        if (hook->lan && backend->upload_count > 1 && !backend->lan_domain && hook->master)
+            backend->lan_domain = hook->master;
+        int dom_err = hook_domain_error(backend, i, hook->index, hook->master);
+        if (dom_err) {
+            if (hook->link >= 0) {
+                close(hook->link);
+                hook->link = -1;
+            }
+            if (hook->error != dom_err)
+                fprintf(stderr, "FPE TC BPF refused to attach %s: %s\n", hook->name,
+                        dom_err == EXDEV ? "upload interfaces do not share a bridge attachment domain"
+                                         : "nested bridge and member port");
+            hook->error = dom_err;
+            continue;
+        }
+        if (hook->link >= 0)
             continue;
         hook->link = bpf_link_create(hook->lan ? backend->lan_program : backend->wan_program,
-                                     (int)index, (enum bpf_attach_type)tcx_ingress, NULL);
+                                     (int)hook->index, (enum bpf_attach_type)tcx_ingress, NULL);
         if (hook->link >= 0) {
             hook->error = 0;
             fprintf(stderr, "FPE TC BPF attached: %s %s ingress\n",
                     hook->lan ? "upload" : "download", hook->name);
         } else {
             int error = errno ? errno : EIO;
-            if (changed || hook->error != error)
+            if (hook->error != error)
                 fprintf(stderr, "FPE TC BPF could not attach to %s: %s\n", hook->name, strerror(error));
             hook->error = error;
         }
@@ -91,6 +159,7 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
                             bool require_all)
 {
     const char *upload = interfaces->upload[0];
+    backend->upload_count = interfaces->upload_count;
     if (interfaces->wan_count || interfaces->upload_count > 1) {
         for (unsigned int i = 0; i < interfaces->upload_count; ++i)
             if (!add_ingress(backend, interfaces->upload[i], true))
@@ -100,10 +169,25 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
         for (unsigned int i = 0; i < interfaces->wan_count; ++i)
             if (!add_ingress(backend, interfaces->wan[i], false))
                 return false;
-        if (require_all) {
-            for (unsigned int i = 0; i < backend->hook_count; ++i)
-                if (!if_nametoindex(backend->hooks[i].name))
-                    return false;
+        for (unsigned int i = 0; i < backend->hook_count; ++i) {
+            backend->hooks[i].index = if_nametoindex(backend->hooks[i].name);
+            backend->hooks[i].master = backend->hooks[i].index ? bridge_master_index(backend->hooks[i].name) : 0;
+            if (require_all && !backend->hooks[i].index)
+                return false;
+            if (backend->hooks[i].lan && backend->upload_count > 1 && !backend->lan_domain && backend->hooks[i].master)
+                backend->lan_domain = backend->hooks[i].master;
+        }
+        for (unsigned int i = 0; i < backend->hook_count; ++i) {
+            if (!backend->hooks[i].index)
+                continue;
+            int dom_err = hook_domain_error(backend, i, backend->hooks[i].index, backend->hooks[i].master);
+            if (dom_err) {
+                fprintf(stderr, "FPE TC BPF: %s (%s)\n", backend->hooks[i].name,
+                        dom_err == EXDEV ? "multiple upload interfaces must belong to the same bridge domain"
+                                         : "cannot attach both a bridge and its member port");
+                errno = dom_err;
+                return false;
+            }
         }
         backend->upload_index = FPE_LAN_SCOPE;
         backend->download_index = FPE_WAN_SCOPE;
@@ -123,6 +207,19 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
     return true;
 }
 
+/* Select the compiled variant before load, leaving no packet-time mode check. */
+static struct bpf_program *select_marker(struct tc_backend *backend, const char *normal,
+                                         const char *strict, bool needed)
+{
+    struct bpf_program *plain = bpf_object__find_program_by_name(backend->object, normal);
+    struct bpf_program *wash = bpf_object__find_program_by_name(backend->object, strict);
+    if (plain)
+        bpf_program__set_autoload(plain, needed && !backend->strict_wash);
+    if (wash)
+        bpf_program__set_autoload(wash, needed && backend->strict_wash);
+    return backend->strict_wash ? wash : plain;
+}
+
 static struct bpf_map *inspect_object(struct tc_backend *backend, const char *path)
 {
     backend->object = bpf_object__open_file(path, NULL);
@@ -132,21 +229,16 @@ static struct bpf_map *inspect_object(struct tc_backend *backend, const char *pa
         errno = error ? (int)-error : (errno ? errno : EINVAL);
         return NULL;
     }
-    struct bpf_program *legacy = bpf_object__find_program_by_name(backend->object, "fpe_mark");
-    struct bpf_program *lan = bpf_object__find_program_by_name(backend->object, "fpe_mark_lan");
-    struct bpf_program *wan = bpf_object__find_program_by_name(backend->object, "fpe_mark_wan");
+    backend->legacy = select_marker(backend, "fpe_mark", "fpe_wash", !backend->hook_count);
+    backend->lan_marker = select_marker(backend, "fpe_mark_lan", "fpe_wash_lan", backend->hook_count);
+    backend->wan_marker = select_marker(backend, "fpe_mark_wan", "fpe_wash_wan", backend->hook_count);
     struct bpf_map *map = bpf_object__find_map_by_name(backend->object, "decisions");
-    if (!legacy || !map || (backend->hook_count && (!lan || !wan)) ||
+    if (!map || (backend->hook_count ? (!backend->lan_marker || !backend->wan_marker) : !backend->legacy) ||
         bpf_map__key_size(map) != sizeof(struct flow_key) ||
         bpf_map__value_size(map) != sizeof(struct decision)) {
         errno = EINVAL;
         return NULL;
     }
-    bpf_program__set_autoload(legacy, !backend->hook_count);
-    if (lan)
-        bpf_program__set_autoload(lan, backend->hook_count != 0);
-    if (wan)
-        bpf_program__set_autoload(wan, backend->hook_count != 0);
     return map;
 }
 
@@ -164,7 +256,7 @@ static const char *early_gate(const struct tc_backend *backend, const struct tc_
 int tc_backend_check(const char *path, const char *wan, const struct tc_interfaces *interfaces,
                      const char *download)
 {
-    struct tc_backend backend = {0};
+    struct tc_backend backend = { .strict_wash = interfaces->strict_wash };
     if (!configure_hooks(&backend, wan, interfaces, download, true)) {
         fputs("Invalid or missing native TC BPF interface assignment\n", stderr);
         return -1;
@@ -245,6 +337,7 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
         return NULL;
     backend->uplink = backend->downlink = -1;
     backend->packet_map = -1;
+    backend->strict_wash = interfaces->strict_wash;
 
     int result;
     if (!configure_hooks(backend, wan, interfaces, download, require_all))
@@ -280,8 +373,8 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
         bpf_map__max_entries(packets) == fpe_counter_count)
         backend->packet_map = bpf_map__fd(packets);
     if (backend->hook_count) {
-        backend->lan_program = bpf_program__fd(bpf_object__find_program_by_name(backend->object, "fpe_mark_lan"));
-        backend->wan_program = bpf_program__fd(bpf_object__find_program_by_name(backend->object, "fpe_mark_wan"));
+        backend->lan_program = bpf_program__fd(backend->lan_marker);
+        backend->wan_program = bpf_program__fd(backend->wan_marker);
         sync_ingress(backend);
         if (require_all) {
             for (unsigned int i = 0; i < backend->hook_count; ++i) {
@@ -293,7 +386,7 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
         }
         return backend;
     }
-    int fd = bpf_program__fd(bpf_object__find_program_by_name(backend->object, "fpe_mark"));
+    int fd = bpf_program__fd(backend->legacy);
     enum bpf_attach_type up_hook = (enum bpf_attach_type)(backend->upload_ingress ? tcx_ingress : tcx_egress);
     backend->uplink = bpf_link_create(fd, (int)backend->upload_index, up_hook, NULL);
     if (backend->uplink < 0)
@@ -364,7 +457,7 @@ static struct json_object *packet_metrics(int map)
         [fpe_unmatched] = "map_misses", [fpe_expired] = "expired",
         [fpe_observed] = "observed", [fpe_marked] = "rewritten",
         [fpe_unchanged] = "unchanged", [fpe_write_error] = "rewrite_failures",
-        [fpe_parser_skip] = "parser_skips", [fpe_preserved] = "preserved",
+        [fpe_parser_skip] = "parser_skips", [fpe_preserved] = "preserved", [fpe_washed] = "washed",
     };
     if (map < 0)
         return NULL;
@@ -405,6 +498,7 @@ struct json_object *tc_backend_metrics(const struct tc_backend *backend, bool de
                                 backend->download_index, backend->downlink, 0);
     }
     json_object_object_add(metrics, "marking_mode", json_object_new_string(backend->early_reason ? "stock" : "early"));
+    json_object_object_add(metrics, "strict_wash", json_object_new_boolean(backend->strict_wash));
     json_object_object_add(metrics, "early_rules", json_object_new_int(backend->early_count));
     if (backend->early_reason)
         json_object_object_add(metrics, "early_reason", json_object_new_string(backend->early_reason));
@@ -471,7 +565,8 @@ int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *
         return -1;
     }
     struct decision decision = { .expires_ns = expires_ns, .connection_id = ct->id,
-                                 .dscp = dscp, .preserve = preserve };
+                                 .observe = dscp == tc_observe, .dscp = dscp == tc_observe ? 0 : dscp,
+                                 .preserve = preserve };
     for (unsigned int i = 0; i < count; ++i) {
         int rc = expires_ns ? bpf_map_update_elem(backend->map, &keys[i], &decision, BPF_ANY)
                             : remove_decision(backend->map, &keys[i], ct->id);
@@ -514,6 +609,7 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
             continue;
         if (i < keep) {
             previous.expires_ns = expires_ns;
+            previous.grace = 1;
             if (bpf_map_update_elem(backend->map, &keys[i], &previous, BPF_EXIST))
                 goto fail;
             retained = 1;

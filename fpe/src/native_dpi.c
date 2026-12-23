@@ -936,7 +936,7 @@ static bool early_bypass_matches(const struct native_dpi *engine, const struct f
         return false;
     for (uint32_t i = 0; i < table->count && i < early_limit; ++i) {
         const struct early_rule *r = &table->rules[i];
-        if (r->family != family)
+        if (r->action.observe || r->family != family)
             continue;
         if (r->protocol && r->protocol != t->protocol)
             continue;

@@ -58,6 +58,10 @@ function conntrackIdentity(flow, includeId = false) {
 function observedDSCPValue(value) {
     return value == null ? '—' : afDSCPName(value);
 }
+function externalDSCP(flow) {
+    const action = flow.decision?.action;
+    return action !== 'mark' && action !== 'observe' && (flow.upload_dscp > 0 || flow.download_dscp > 0);
+}
 function observedDSCPText(flow) {
     if (flow.upload != null)
         return '↑ ' + observedDSCPValue(flow.upload_dscp) + ' · ↓ ' + observedDSCPValue(flow.download_dscp);
@@ -324,7 +328,7 @@ return view.extend({
             'align-items:center;gap:3px;white-space:nowrap}',
             '.afe .af-tools{display:flex;flex-wrap:wrap;',
             'align-items:center;gap:7px;margin:9px 0}',
-            '.afe .af-tools select{width:auto;max-width:220px}',
+            '.afe .af-tools select{width:auto;max-width:100%}',
             '.afe .af-tools input[type=text]{flex:1;min-width:180px}',
             '.afe .af-cards{display:grid;gap:10px;',
             'grid-template-columns:repeat(auto-fit,minmax(135px,1fr));',
@@ -339,11 +343,10 @@ return view.extend({
             '.afe .af-wrap{overflow:auto;box-sizing:border-box;width:100%;min-width:0;',
             'max-width:100%;border:1px solid #8884;border-radius:7px;margin:10px 0}',
             '.afe .af-wrap table{table-layout:fixed;max-width:none}',
-            '.afe .af-wrap th{position:relative;padding-inline-end:18px}',
-            '.afe .af-wrap th,.afe .af-wrap td,.afe .af-wrap td .af-nowrap{',
-            'white-space:normal;overflow-wrap:anywhere}',
+            '.afe .af-wrap th{position:relative;padding-inline-end:18px;white-space:normal;overflow-wrap:break-word;word-break:normal}',
+            '.afe .af-wrap td{white-space:normal;overflow-wrap:anywhere}',
             '.afe .af-wrap th button{max-width:100%;white-space:normal;',
-            'overflow-wrap:anywhere;text-align:start}',
+            'overflow-wrap:break-word;word-break:normal;text-align:start}',
             '.afe .af-column-resize{position:absolute;inset-block:0;inset-inline-end:0;',
             'width:16px;cursor:col-resize;touch-action:none;user-select:none}',
             '.afe .af-column-resize::after{content:"";position:absolute;',
@@ -373,7 +376,10 @@ return view.extend({
             '.afe .af-stat strong{font-size:18px}',
             '.afe .af-details{display:grid;gap:7px;',
             'grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}',
-            '.afe .af-details div{overflow-wrap:anywhere}'
+            '.afe .af-details div{overflow-wrap:anywhere}',
+            '.afe .af-active-filters{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0}',
+            '.afe .af-active-filters[hidden]{display:none}',
+            '.afe .af-filter-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:12px;line-height:1.3}'
         ].join('');
 
         function line(v,cls) {
@@ -437,6 +443,9 @@ return view.extend({
         var status = line('');
         var error = line('');
         error.style.color = '#d66';
+        var recentWarning = text('div', '', { class: 'af-sub', role: 'status', hidden: true });
+        recentWarning.style.color = '#d97706';
+        recentWarning.style.fontWeight = '600';
 
         var tracked = metric('Tracked flows','All retained records');
         var matching = metric('Matching flows','Global filters');
@@ -520,10 +529,14 @@ return view.extend({
             history.replaceState(history.state,'',url);
             showDeviceFilter();
         }
+        function setSelectOption(el, value, label) {
+            if (value && !Array.from(el.options).some(option => option.value === value))
+                el.append(text('option', label || value, { value }));
+            el.value = value || '';
+        }
         function filterDeviceId(id, label) {
-            if(id && !Array.from(device.options).some(option=>option.value===id))
-                device.append(text('option',label || id,{value:id}));
-            device.value=id;syncDeviceUrl();changed();
+            setSelectOption(device, id || '', label || id);
+            syncDeviceUrl();changed();
         }
         clearDevice.onclick=()=>filterDeviceId('');
         device.addEventListener('change',syncDeviceUrl);
@@ -670,19 +683,20 @@ return view.extend({
 
             const directionCount = (s.oriented || 0)+' / '+s.total+' flows oriented';
             rows.splice(9,rows.length,
-                ['Attributed upload payload',s.oriented ? bytes(s.upload)+' · '+directionCount : 'Unavailable'],
-                ['Attributed download payload',s.oriented ? bytes(s.download)+' · '+directionCount : 'Unavailable'],
+                ['Attributed upload payload',s.oriented ? bytes(s.upload) : 'Unavailable', s.oriented ? directionCount : ''],
+                ['Attributed download payload',s.oriented ? bytes(s.download) : 'Unavailable', s.oriented ? directionCount : ''],
                 ['Observed payload total',bytes(s.lifetime)]);
 
             Object.entries(s.dscp_counts || {}).forEach(function(r){
-                rows.push(['Observed '+afDSCPName(Number(r[0])),num(r[1])+' flows (either dir.)']);
+                rows.push(['Observed '+afDSCPName(Number(r[0])),num(r[1])+' flows','either direction']);
             });
             statsBox.textContent = '';
 
             rows.forEach(function(r) {
                 statsBox.appendChild(E('div',{'class':'af-stat'},[
                     line(r[0]),
-                    text('strong',r[1])
+                    text('strong',r[1]),
+                    ...(r[2] ? [line(r[2],'af-sub')] : [])
                 ]));
             });
         }
@@ -926,24 +940,34 @@ return view.extend({
                 ]));
             });
 
-            var filterDevice = button('Filter by this device');
-            filterDevice.disabled=!f.device || f.device===device.value;
-            var filterApp = button('Filter this application');
-            var filterPeer = button('Search peer IP');
-            filterPeer.disabled = f.native && !f.other_ip;
+            const deviceActive = !!f.device && device.value === f.device;
+            var filterDevice = button(deviceActive ? 'Clear device filter' : 'Filter by this device');
+            filterDevice.disabled = !f.device;
+            const appActive = !!f.app && application.value === f.app;
+            var filterApp = button(appActive ? 'Clear application filter' : 'Filter this application');
+            filterApp.disabled = !f.app;
+            const peerActive = !!f.other_ip && search.value.trim() === f.other_ip;
+            var filterPeer = button(peerActive ? 'Clear peer IP search' : 'Search peer IP');
+            filterPeer.disabled = !f.other_ip;
 
             filterDevice.addEventListener('click',function(){
-                if (f.device) filterDeviceId(f.device,deviceName(f));
+                if (!f.device) return;
+                filterDeviceId(deviceActive ? '' : f.device, deviceName(f));
+                closeDetail.click();
             });
 
             filterApp.addEventListener('click',function(){
-                application.value = f.app || '';
+                if (!f.app) return;
+                setSelectOption(application, appActive ? '' : f.app, appName(f));
                 changed();
+                closeDetail.click();
             });
 
             filterPeer.addEventListener('click',function(){
-                search.value = f.other_ip || '';
+                if (!f.other_ip) return;
+                search.value = peerActive ? '' : f.other_ip;
                 changed();
+                closeDetail.click();
             });
 
             detailBox.replaceChildren();
@@ -955,6 +979,7 @@ return view.extend({
             const filterFrom=button('Filter using this flow');
             filterFrom.addEventListener('click',function(){
                 expressionMount.replaceChildren(workspace.compose(f,{filter:applyExpression}));
+                closeDetail.click();
                 expressionMount.scrollIntoView({block:'nearest'});
             });
 
@@ -1006,20 +1031,38 @@ return view.extend({
 
             ['dscp','Observed packet DSCP (latest)','stored_dscp',function(f){
                 const tin = flowTin(f);
+                const enfLabels = {
+                    applied: 'Applied', marked: 'Marked', preserved: 'Preserved', observed: 'Observe only',
+                    unmatched: 'No rule', pending: 'Pending', unavailable: 'Unavailable', failed: 'Failed',
+                    not_applied: 'Not applied', skipped: 'Skipped'
+                };
+                const rawEnf = f.decision?.enforcement;
+                const enfText = rawEnf ? (enfLabels[rawEnf] || rawEnf) : '';
                 return [
-                    E('div', { style: 'display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-bottom:2px;' }, [
+                    E('div', { class: 'fpe-dscp-row' }, [
                         text('span', tin.label, { class: 'fpe-pill ' + tin.pill }),
-                        text('span', observedDSCPText(f), { class: 'af-main af-nowrap' })
+                        text('span', observedDSCPText(f), { class: 'af-main' }),
+                        ...(externalDSCP(f) ? [text('span', 'External DSCP', { class: 'fpe-pill',
+                            title: 'Non-zero DSCP observed without an FPE Mark or Observe decision. Strict wash can clear it to CS0 before shaping.'
+                        })] : [])
                     ]),
-                    line('FPE: '+nativeDecision(f.decision)+(f.decision?.enforcement ? ' · '+f.decision.enforcement : ''))
+                    E('div', {}, [
+                        'FPE: ' + nativeDecision(f.decision),
+                        ...(enfText ? [
+                            rawEnf === 'unavailable'
+                                ? text('span', ' · ' + enfText, { class: 'fpe-advanced-only' })
+                                : ' · ' + enfText
+                        ] : [])
+                    ])
                 ];
             }],
 
             ['device','Device','device_name',function(f){
                 const name = deviceName(f);
                 const b = fieldCell(f, name, '/local_ip');
+                b.classList.add('fpe-flow-ellipsis');
                 b.setAttribute('aria-label','Inspect flow for '+name);
-                b.setAttribute('title','Edit a rule or filter by this device');
+                b.setAttribute('title', name + ' — Inspect flow or filter by this device');
                 return [b, ...(f.device && f.device !== name ? [line(f.device,'af-sub af-nowrap')] : [])];
             }],
 
@@ -1128,8 +1171,8 @@ return view.extend({
 
         const minColumnWidth = 96, maxColumnWidth = 640;
         const defaultWidths = {
-            dscp:224, device:168, protocol:104, category:128, local:200, peer:204,
-            host:208, detection:158, traffic:228, first:112, seen:112
+            dscp:240, device:148, protocol:96, category:112, local:172, peer:176,
+            host:184, detection:144, traffic:196, first:96, seen:96
         };
         const defaultWidth = id => defaultWidths[id] ?? 144;
         let columnWidths = Object.fromEntries(columns.flatMap(([id]) => {
@@ -1194,14 +1237,15 @@ return view.extend({
             'QoS':E('div',{'class':'af-diag'}),
             'Counters and time':E('div',{'class':'af-diag'})
         };
-        var columnGrid = E('div',{},Object.entries(columnGroups).map(([name,group])=>section(name,[group],'columns-'+name)));
+        var columnGrid = E('div',{class:'fpe-fields'},Object.entries(columnGroups).map(([name,group])=>
+            E('div',{class:'fpe-card'},[text('strong',name),group])));
         columns.forEach(function(c) {
             var check = checkbox(c[1],chosen.includes(c[0]));
             columnChecks[c[0]] = check.input;
             var field=c[0];
             var group=/dscp|cake_tin|ct_mark|mark_status/.test(field)?'QoS':
                 /application|category|detect|host|dpi|dhc|fhc/.test(field)?'DPI evidence':
-                /traffic|upload|download|bytes|_seen/.test(field)?'Counters and time':'Connection';
+                /traffic|upload|download|bytes|lifetime|first|seen/.test(field)?'Counters and time':'Connection';
             columnGroups[group].appendChild(check.node);
         });
 
@@ -1540,6 +1584,7 @@ return view.extend({
                 detection:detection.value,
                 scope:scope.value,
                 dscp:dscpFilter.value,
+                tin:selectedTin === 'all' ? '' : selectedTin,
                 prefixes:prefixes.value.replace(/\s+/g,''),
                 port:p,
                 port_side:portSide.value,
@@ -1613,13 +1658,50 @@ return view.extend({
                 const countEl = text('span', '', { class: 'fpe-chip-count' });
                 const btn = E('button', { type: 'button', class: 'fpe-chip', 'aria-pressed': key === 'all' ? 'true' : 'false' }, [lbl, countEl]);
                 btn.addEventListener('click', () => {
+                    if (selectedTin === key) return;
                     selectedTin = key;
-                    redraw();
+                    offset = 0;
+                    refresh(true, 'reuse');
                 });
                 tinChipEls.set(key, { btn, countEl });
                 return btn;
             })
         );
+
+        const activeFiltersBar = E('div', { class: 'af-active-filters', role: 'region', 'aria-label': 'Active filters', hidden: true });
+        function selectedLabel(el) {
+            return el.selectedIndex >= 0 ? el.options[el.selectedIndex].textContent : el.value;
+        }
+        function renderActiveFilters() {
+            const chips = [];
+            const addChip = (label, onClear) => {
+                const btn = text('button', label + ' ×', { type: 'button', class: 'cbi-button af-filter-chip' });
+                btn.setAttribute('aria-label', 'Clear ' + label + ' filter');
+                btn.addEventListener('click', onClear);
+                chips.push(btn);
+            };
+            if (device.value) addChip('Device: ' + selectedLabel(device), () => filterDeviceId(''));
+            if (application.value) addChip('Application: ' + selectedLabel(application), () => { application.value = ''; changed(); });
+            if (category.value) addChip('Category: ' + selectedLabel(category), () => { category.value = ''; changed(); });
+            if (detected.value) addChip('Detected: ' + selectedLabel(detected), () => { detected.value = ''; changed(); });
+            if (protocol.value) addChip('Protocol: ' + selectedLabel(protocol), () => { protocol.value = ''; changed(); });
+            if (ipFamily.value) addChip('IP family: ' + selectedLabel(ipFamily), () => { ipFamily.value = ''; changed(); });
+            if (detection.value) addChip('Detection: ' + selectedLabel(detection), () => { detection.value = ''; changed(); });
+            if (scope.value) addChip('Scope: ' + selectedLabel(scope), () => { scope.value = ''; changed(); });
+            if (dscpFilter.value) addChip('DSCP: ' + selectedLabel(dscpFilter), () => { dscpFilter.value = ''; changed(); });
+            if (exactPort.value.trim()) addChip('Port: ' + exactPort.value.trim(), () => { exactPort.value = ''; portSide.value = 'either'; changed(); });
+            if (filterRule || missingRule) addChip((selectedRule ? 'Rule: ' + selectedRule : 'Custom filter'), () => applyExpression(null));
+            if (search.value.trim()) addChip('Search: ' + search.value.trim(), () => { search.value = ''; changed(); });
+            if (chips.length) {
+                const clearAll = button('Clear all filters');
+                clearAll.addEventListener('click', () => reset.click());
+                activeFiltersBar.replaceChildren(text('span', 'Active filters:', { class: 'af-sub' }), ...chips, clearAll);
+                activeFiltersBar.hidden = false;
+            } else {
+                activeFiltersBar.replaceChildren();
+                activeFiltersBar.hidden = true;
+            }
+        }
 
         function updateKpis(allRows) {
             kpiFlows.label.textContent = feed.value === 'recent' ? 'Recent flows' : 'Active flows';
@@ -1639,27 +1721,24 @@ return view.extend({
             kpiFlows.value.textContent = String(num(data.all_total));
             kpiFlows.sub.textContent = num(data.total) + ' matching filters';
 
-            const tinCounts = { all: allRows.length, voice: 0, video: 0, 'best-effort': 0, bulk: 0 };
-            for (const f of allRows) {
-                const t = flowTin(f).key;
-                if (t in tinCounts) tinCounts[t]++;
-            }
-            let priorityVoice = tinCounts.voice, priorityVideo = tinCounts.video;
-            if (summary.dscp_counts && Object.keys(summary.dscp_counts).length) {
-                let sv = 0, svi = 0;
-                for (const [dscpStr, cnt] of Object.entries(summary.dscp_counts)) {
-                    const idx = cake.codeTin('diffserv4', Number(dscpStr));
-                    if (idx === 3) sv += num(cnt);
-                    else if (idx === 2) svi += num(cnt);
+            let tinCounts = data.tin_counts;
+            if (!tinCounts) {
+                tinCounts = { all: allRows.length, voice: 0, video: 0, 'best-effort': 0, bulk: 0 };
+                for (const f of allRows) {
+                    const t = flowTin(f).key;
+                    if (t in tinCounts) tinCounts[t]++;
                 }
-                priorityVoice = sv;
-                priorityVideo = svi;
             }
+            const priorityVoice = num(tinCounts.voice), priorityVideo = num(tinCounts.video);
             kpiPriority.value.textContent = String(priorityVoice + priorityVideo);
             kpiPriority.sub.textContent = priorityVoice + ' Voice · ' + priorityVideo + ' Video';
 
             if (summary.oriented) {
-                kpiTransfer.value.textContent = '↓ ' + bytes(summary.download) + ' / ↑ ' + bytes(summary.upload);
+                kpiTransfer.value.replaceChildren(
+                    text('span', '↓ ' + bytes(summary.download), { class: 'fpe-kpi-dir' }),
+                    text('span', '/', { class: 'fpe-transfer-sep', 'aria-hidden': 'true' }),
+                    text('span', '↑ ' + bytes(summary.upload), { class: 'fpe-kpi-dir' })
+                );
                 kpiTransfer.sub.textContent = summary.oriented + ' / ' + num(summary.total) + ' oriented flows';
             } else {
                 kpiTransfer.value.textContent = bytes(summary.lifetime);
@@ -1680,8 +1759,8 @@ return view.extend({
         }
 
         function controls() {
-            previous.disabled = busy || offset === 0;
-            next.disabled = busy || !data.truncated;
+            previous.disabled = previousBottom.disabled = busy || offset === 0;
+            next.disabled = nextBottom.disabled = busy || !data.truncated;
             dscpFilter.disabled = false;
 
             const recent = feed.value === 'recent';
@@ -1697,9 +1776,10 @@ return view.extend({
         function redraw() {
             nativeNotice.hidden = false;
             var allRows = data.flows || [];
-            var rows = selectedTin === 'all' ? allRows : allRows.filter(f => flowTin(f).key === selectedTin);
+            var rows = allRows;
             var cols = activeColumns();
             updateKpis(allRows);
+            renderActiveFilters();
             expressionStatus.textContent=missingRule?'That saved router rule is unavailable.':
                 filterRule ? 'Filter: '+filterRule.name+(data.scanned ?
                     ' · '+data.scanned+' records checked'+(data.scan_limited?' (scan limit reached)':'') : '') : '';
@@ -1728,8 +1808,20 @@ return view.extend({
 
             status.style.color = hasData ? (data.agent_connected ? '#36a875' : '#d66') : '';
 
-            pageLabel.textContent = hasData ?
+            const fallbackText = feed.value !== 'recent' ? '' :
+                data.recent_fallback === 'low_memory_disabled' ?
+                    'Warning: Recent Flows was automatically disabled at startup due to low available router memory (< 24 MiB). Active Flows continue normally.' :
+                data.recent_fallback === 'low_memory_oom' ?
+                    'Warning: Recent Flows was disabled at runtime after buffer allocation failed due to low memory. Active Flows continue normally.' :
+                data.recent_fallback === 'low_memory_capped' ?
+                    'Warning: Recent Flows was automatically reduced to ' + (data.recent_flows ?? 64) + ' flows due to limited router memory.' :
+                '';
+            recentWarning.textContent = fallbackText;
+            recentWarning.hidden = !fallbackText;
+
+            const pageText = hasData ?
                 (rows.length ? offset+1 : 0)+'–'+(offset+rows.length)+' of '+num(data.total) : '—';
+            pageLabel.textContent = pageLabelBottom.textContent = pageText;
 
             wrapper.className = 'af-wrap'+
                 (sticky.input.checked ? ' sticky' : '');
@@ -1832,6 +1924,7 @@ return view.extend({
         function changed(event) {
             offset = 0;
             savePrefs();
+            renderActiveFilters();
             refresh(true,event?.target===feed?'live':'reuse');
         }
 
@@ -1951,11 +2044,18 @@ return view.extend({
                 control.appendChild(text('option',value,{value}));
             afSet(control,value,field === 'port_side' ? 'either' : '');
         }
-        redraw();
-
+        var previousBottom = button('Previous');
+        var nextBottom = button('Next');
+        var pageLabelBottom = line('');
+        previousBottom.addEventListener('click', () => previous.click());
+        nextBottom.addEventListener('click', () => next.click());
         var pageBar = toolrow([
             previous,pageLabel,next,size
         ]);
+        var pageBarBottom = toolrow([
+            previousBottom,pageLabelBottom,nextBottom
+        ]);
+        redraw();
 
         feed.addEventListener('change',changed);
 
@@ -1971,17 +2071,16 @@ return view.extend({
                 else location.replace(url);
             }
         });
-        const dpiPanel = section('DPI and endpoints',[
+        const advancedFiltersPanel = section('Advanced filters',[
             toolrow([category,detected,protocol,ipFamily]), toolrow([scope,detection,exactPort,portSide]),
+            toolrow([dscpFilter]),
             toolrow([hideDNS.node,hideGroup.node,hideICMP.node,hideMissing.node]),
             toolrow([prefixes,autoPrefixButton]),prefixStatus
-        ],'dpi-endpoints');
-        const qosPanel = section('QoS and policy',[toolrow([dscpFilter])],'qos');
+        ],'filters');
         const columnPanel = section('Display options',[
             toolrow([preset,density,sticky.node]),
             toolrow([orderPicker,moveLeft,moveRight,resetWidths]),layoutDefaults,columnGrid
         ],'columns');
-        const advancedFiltersPanel = section('Advanced filters',[dpiPanel,qosPanel],'filters');
         advancedFiltersPanel.classList.add('fpe-advanced-only');
         columnPanel.classList.add('fpe-advanced-only');
         const statisticsPanel = section('Statistics',[
@@ -2011,24 +2110,27 @@ return view.extend({
             }
         } catch {}
         const root = E('div',{'class':'afe fpe-ui'},[
-            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=36')}),
+            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=38')}),
             css,
             text('h2','Live Flows'),
             liveNav,
             deviceBar,
             kpiStrip,
-            status,error,nativeNotice,
+            status,error,recentWarning,nativeNotice,
             basicToolbar,
             tinChipsBar,
+            activeFiltersBar,
             advancedFilterToolbar,
             expressionStatus,expressionMount,
             advancedFiltersPanel,columnPanel,
             advancedSortToolbar,
-            statisticsPanel,
-            recordingPanel,
 
             pageBar,
-            wrapper,inspectorBackdrop,detailPanel,
+            wrapper,
+            pageBarBottom,
+            statisticsPanel,
+            recordingPanel,
+            inspectorBackdrop,detailPanel,
 
             line('Select a connection to inspect its fields or build a rule.')
         ]);

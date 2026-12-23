@@ -97,8 +97,8 @@ function render() {
 	const section = E('details', {class: 'fpe-section'}, [
 		E('summary', {}, 'DPI evidence recording'),
 		E('p', {class: 'fpe-annotation'},
-			'Bounded on-demand native lifecycle recording in router RAM (independent of Live Flows queries). Device-specific filtering is deferred.'),
-		setup, detailedNote, E('div', {class: 'fpe-tools'}, [start, stop, resume, save, remove]), info, error, legacyBox
+			'Bounded on-demand native lifecycle recording in router RAM (independent of Live Flows queries).'),
+		setup, detailedNote, E('div', {class: 'fpe-tools', style: 'margin-top:.75rem'}, [start, stop, resume, save, remove]), info, error, legacyBox
 	]);
 	let capture, busy = false, reading = false;
 

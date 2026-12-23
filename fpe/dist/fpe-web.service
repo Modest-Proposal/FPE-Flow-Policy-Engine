@@ -1,0 +1,29 @@
+[Unit]
+Description=Flow Policy Engine Standalone Web UI (fpe-web)
+After=network-online.target fped.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default binds loopback only. For LAN/remote access, pass --auth-file or set
+# FPE_WEB_TOKEN / FPE_WEB_AUTH_USER+FPE_WEB_AUTH_PASS and --tls-cert/--tls-key
+# via a systemd drop-in (`systemctl edit fpe-web`).
+ExecStart=/usr/sbin/fpe-web \
+  --listen 127.0.0.1:8080 \
+  --flow-socket /run/fpe-native/flows.sock \
+  --status-file /run/fpe-native/enforcement.json \
+  --policy /etc/fpe/policy.json \
+  --resources-dir /usr/share/fpe/web/resources
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/etc/fpe
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

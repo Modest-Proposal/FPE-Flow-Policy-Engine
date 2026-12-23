@@ -28,7 +28,12 @@ function cells(kind, values) {
 }
 
 function fmt(value, unit, decimals = 0) {
-	return Number.isFinite(value) ? value.toFixed(decimals) + (unit ? ' ' + unit : '') : '—';
+	if (!Number.isFinite(value)) return '—';
+	const text = decimals === 0 ? Math.round(value).toLocaleString() : value.toFixed(decimals);
+	return text + (unit ? ' ' + unit : '');
+}
+function fmtHandle(handle) {
+	return handle ? String(handle).replace(/:$/, '') : '—';
 }
 
 function fmtBytes(n) {
@@ -103,7 +108,7 @@ function renderQueueCard(q, old, elapsed) {
 		E('div', { class: 'fpe-queue-card-head' }, [
 			E('div', {}, [
 				E('h3', { class: 'fpe-queue-card-title' }, q.device + ' · ' + (q.mode || _('CAKE'))),
-				E('div', { class: 'fpe-queue-card-meta' }, direction + ' · ' + _('Handle %s').format(q.handle || '—'))
+				E('div', { class: 'fpe-queue-card-meta' }, direction + ' · ' + _('Handle %s').format(fmtHandle(q.handle)))
 			]),
 			E('div', { class: 'fpe-queue-summary' }, [
 				E('span', {}, fmtBytes(q.bytes)),
@@ -123,7 +128,7 @@ function renderQueueTable(q, old, elapsed) {
 		_('Device egress · WAN direction unverified');
 	const heading = E('h3', {}, q.device + ' · CAKE · ' + (q.mode || _('unknown mode')));
 	const total = E('p', {}, [
-		direction, ' · ', _('Handle %s').format(q.handle || '—'), ' · ',
+		direction, ' · ', _('Handle %s').format(fmtHandle(q.handle)), ' · ',
 		_('Bytes %s · Packets %s · Drops %s · Backlog %s').format(
 			fmt(q.bytes), fmt(q.packets), fmt(q.drops), fmt(q.backlog, _('B')))
 	]);
@@ -143,7 +148,7 @@ function renderQueueTable(q, old, elapsed) {
 			fmt(tin.threshold_rate == null ? null : tin.threshold_rate / 1e6, '', 3)]);
 	});
 	return E('section', { class: 'cbi-section fpe-card fpe-advanced-only' }, [heading, total,
-		E('div', { style: 'overflow-x:auto' }, E('table', { class: 'table' }, [
+		E('div', { style: 'overflow-x:auto' }, E('table', { class: 'table fpe-queue-table' }, [
 			E('thead', {}, cells('th', headers)), E('tbody', {}, rows)
 		]))]);
 }
@@ -156,7 +161,6 @@ return view.extend({
 		const note = E('p', { role: 'status', class: 'fpe-status' });
 		const cards = E('div', { class: 'fpe-queue-grid fpe-modern-only' });
 		const tables = E('div');
-		const history = E('a', { href: L.url('admin', 'statistics', 'graphs'), hidden: true, class: 'cbi-button' }, _('History in LuCI Statistics'));
 		const refresh = E('button', { type: 'button', class: 'cbi-button cbi-button-action' }, _('Refresh'));
 		let previous;
 		refresh.addEventListener('click', async () => {
@@ -182,7 +186,6 @@ return view.extend({
 				if (current.queues.length && !notices.length)
 					notices.push(_('Snapshot updated.'));
 				note.textContent = notices.join(' ');
-				history.hidden = !current.history_available;
 				previous = current;
 			} catch (error) {
 				previous = null;
@@ -194,11 +197,11 @@ return view.extend({
 			}
 		});
 		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=36') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=38') }),
 			E('h2', {}, _('Queue Statistics')),
 			workspace.navigation('queues'),
 			E('p', { class: 'fpe-annotation' }, _('Read live CAKE counters from the kernel. Refresh within 60 seconds to calculate rates between two snapshots.')),
-			E('div', { class: 'cbi-section fpe-tools' }, [refresh, history]), note, cards, tables
+			E('div', { class: 'cbi-section fpe-tools' }, [refresh]), note, cards, tables
 		]);
 		preferences.applyUiState(root);
 		requestAnimationFrame(() => {

@@ -41,7 +41,7 @@ See [native-lifecycle.md](experimental/tc/native-lifecycle.md), [native-workers/
 
 `fped` compiles FlowDSCP v2 JSON policies (`/etc/fpe/policy.json`, up to 64 rules and 512 condition nodes) with numeric priorities, optional `tags` metadata, nested `all`/`any`/`not` logic, IPv4/IPv6 `cidr` subnet matching, and `preserve` protection (`"nonzero"` or explicit DSCP codepoints checked against packet DSCP in TC BPF). Lower priority numbers match first; rules with `null` DSCP observe without marking.
 
-Follow-up DSCP inheritance (`retain` / `retain_seconds`, 1–3,600 s; global default 30 s) keeps eligible exact wire keys provisional across conntrack DESTROY until confirmed, replaced, or expired. For SNAT, only the original LAN ingress key is retained (and withdrawn if the flow is superseded). Clean TC BPF restart handoff for confirmed decisions restores eligible decisions after a clean native restart when conntrack supplies a matching birth timestamp.
+Follow-up DSCP inheritance (`retain` / `retain_seconds`, 1–3,600 s; configurable global default `retention_seconds`, default 15 s) keeps eligible exact wire keys provisional across conntrack DESTROY until confirmed, replaced, or expired. For SNAT, only the original LAN ingress key is retained (and withdrawn if the flow is superseded). Clean TC BPF restart handoff for confirmed decisions ([#135](https://github.com/Modest-Proposal/FPE-nDPI/issues/135)) restores eligible decisions after a clean native restart when conntrack supplies a matching birth timestamp. See the [restart handoff notes](experimental/tc/native-lifecycle.md#controlled-restart-handoff-135).
 
 ## Stock OpenWrt default vs. optional enhanced capabilities
 
@@ -49,6 +49,12 @@ Follow-up DSCP inheritance (`retain` / `retain_seconds`, 1–3,600 s; global def
 
 - **Stock OpenWrt 25.12.6 default (`early_marking='0'`, `native_conntrack_mode='standard'`):** Works on unmodified stock OpenWrt kernels (`CONFIG_DEBUG_INFO_BTF=n`, `CONFIG_KALLSYMS=n`, no `nf_conntrack_timestamp`). `fpe-mark.bpf.o` and `fpe-pair.bpf.o` have zero externs and zero CO-RE relocations, and stock `fpe-mark.bpf.o` already performs Packet #1 LAN-upload early marking for eligible flat static/header IPv4/IPv6 rules (exact MAC, exact/CIDR IPs, exact/ranged ports).
 - **Optional enhanced kernel capabilities (`early_marking='1'`, `native_conntrack_mode='timestamp'`):** On kernels with readable `/sys/kernel/btf/vmlinux`, `/sys/kernel/btf/nf_conntrack`, and `/proc/kallsyms`, enabling `early_marking='1'` loads `mark_ct.bpf.o` to add Packet #1 marking on confirmed IPv4 SNAT and routed IPv6 WAN replies (falling back cleanly to stock `fpe-mark.bpf.o` with `early_reason="missing_capability"` on stock kernels). On kernels with `net.netfilter.nf_conntrack_timestamp=1` and `nf_conntrack_acct=1`, `native_conntrack_mode='timestamp'` enables birth-timestamp conntrack admission and restart handoff.
+
+### Strict DSCP wash (off by default)
+
+Enable **Wash unregistered DSCP marks** in LuCI Settings, set `option strict_wash '1'` on OpenWrt, or pass `--tc-strict-wash` on Linux. On both upload and download, FPE clears non-zero DSCP to CS0 on supported IPv4 and IPv6 TCP/UDP packets with a missing or expired decision. ECN is preserved. Active Observe decisions exempt traffic, and Mark rules still honor their preserve masks. DPI-dependent exclusions take effect only once registered, so initial packets can be washed.
+
+Leave SQM/CAKE wash off to keep FPE's marks. Later shaper rules can still override them. Changing strict mode invalidates the previous restart handoff. Live Flows shows observed external DSCP. The **Washed to CS0** counter reports successful rewrites across flows and overlaps with misses and expirations.
 
 ## OpenWrt service
 
@@ -64,7 +70,7 @@ The supplied UCI profile is disabled by default and defaults to `dpi_source='nat
 
 ## LuCI (`luci-app-fpe`)
 
-Install `luci-app-fpe` alongside `fpe` and open **Services → Flow Policy Engine**.
+Install `luci-app-fpe` alongside `fpe` and open **Network → Flow Policy Engine** (and **Status → Queue Statistics**). For non-OpenWrt Linux hosts without LuCI, see the [`fped` CLI manual](../docs/fped-cli.md).
 
 - **Live Flows**: queries `fped`'s native flow socket directly using demand-driven compact projection (`native_projection`), global filtering and ranking before pagination, stale-data navigation on transient query errors, per-flow Inspector (`nativeDetail`), active transport payload transfer rates, observed directional packet DSCP, opt-in bounded Recent Flows, and native on-demand **DPI evidence recording** (Start, Stop, Resume, Download, Delete; independent of Live Flows queries).
 - **Rules**: edits `/etc/fpe/policy.json`, validates candidates with `fped --check-policy`, and reloads running enforcement on apply. Supports numeric priorities (10-step defaults, minimal-diff direct moves), rule tags, nested logic, IPv4/IPv6 CIDR matching, read-only early-marking eligibility/shadowing cues, and flow-based rule drafting.
@@ -74,6 +80,8 @@ Install `luci-app-fpe` alongside `fpe` and open **Services → Flow Policy Engin
 
 - **Active native packages:** `fpe/` (`fpe` APK) and `fpe/luci/` (`luci-app-fpe` APK).
 - **Retired historical / archival directories (not built or required):** `ndpid/` (retired `nDPId` distributor packaging), `archive/` (retired distributor/collector/nftables fixtures and historical records), and `luci/identifier-lookup/` (historical AppFlow/Netify LuCI overlay referenced only by `archive/appflow/`).
+- Historical records are preserved separately in [ndpid/README.md](../ndpid/README.md), [archive/README.md](../archive/README.md), [experimental/tc/README.md](experimental/tc/README.md), and the [audit index](../analysis/fpe-backend/tracker/README.md). Public release packaging and licensing remain tracked separately ([#60](https://github.com/Modest-Proposal/FPE-nDPI/issues/60), [#57](https://github.com/Modest-Proposal/FPE-nDPI/issues/57), [#175](https://github.com/Modest-Proposal/FPE-nDPI/issues/175)).
+- See [BUILD-LOG.md](BUILD-LOG.md) and [roadmap](design/next-build.md#milestone-tracker).
 
 ## Build the OpenWrt APKs
 
@@ -99,8 +107,8 @@ make package/fpe/compile package/luci-app-fpe/compile
   apk update
   apk add --allow-untrusted --force-non-repository /tmp/fpe-0.1.0-r<N>.apk /tmp/luci-app-fpe-0.1.0-r<M>.apk
   ```
-  Configure `fpe.main` (or use **LuCI → Services → Flow Policy Engine → Settings**), validate with `/etc/init.d/fpe check_runtime`, then run `/etc/init.d/fpe enable && /etc/init.d/fpe start`.
-- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test:**
+  Configure `fpe.main` (or use **LuCI → Network → Flow Policy Engine → Settings**), validate with `/etc/init.d/fpe check_runtime`, then run `/etc/init.d/fpe enable && /etc/init.d/fpe start`.
+- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test ([#179](https://github.com/Modest-Proposal/FPE-nDPI/issues/179), [#240](https://github.com/Modest-Proposal/FPE-nDPI/issues/240)):**
   ```sh
   python3 fpe/tests/stock-qemu-layer3.py \
     --fpe-apk /path/to/fpe-0.1.0-r<N>.apk \

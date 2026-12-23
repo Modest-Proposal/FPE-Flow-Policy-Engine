@@ -4,7 +4,8 @@
 
 #include "conntrack.h"
 
-enum { tc_interface_limit = 8 };
+/* Private lease value outside the six-bit DSCP range. Never written to a packet. */
+enum { tc_interface_limit = 8, tc_observe = 64 };
 struct policy;
 struct tc_early {
     const char *object;
@@ -17,6 +18,7 @@ struct tc_early {
 
 struct tc_interfaces {
     struct tc_early *early;
+    bool strict_wash;
     const char *upload[tc_interface_limit];
     const char *wan[tc_interface_limit];
     unsigned int upload_count, wan_count;

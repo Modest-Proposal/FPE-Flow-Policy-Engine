@@ -231,7 +231,21 @@ int native_replay_main(int argc, char **argv)
         goto done;
     }
     const char *retention = getenv("FPE_RETENTION");
-    policy_configure_retention(&policy, !retention || strcmp(retention, "0"));
+    const char *retention_secs_env = getenv("FPE_RETENTION_SECONDS");
+    unsigned int retention_seconds = default_retain_seconds;
+    if (retention_secs_env && *retention_secs_env) {
+        if (retention_secs_env[strspn(retention_secs_env, "0123456789")]) {
+            fputs("Invalid FPE_RETENTION_SECONDS (expected 1-3600)\n", stderr);
+            goto done;
+        }
+        unsigned long parsed = strtoul(retention_secs_env, NULL, 10);
+        if (parsed < 1 || parsed > max_retain_seconds) {
+            fputs("Invalid FPE_RETENTION_SECONDS (expected 1-3600)\n", stderr);
+            goto done;
+        }
+        retention_seconds = (unsigned int)parsed;
+    }
+    policy_configure_retention(&policy, !retention || strcmp(retention, "0"), retention_seconds);
 
     result = direct ? replay_packets(argv[2], readers ? readers : 1, &policy,
                                      profile.document ? &profile.config : NULL)

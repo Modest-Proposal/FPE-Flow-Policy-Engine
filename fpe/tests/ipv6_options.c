@@ -23,12 +23,16 @@ static __u64 counts[fpe_counter_count];
 static struct decision verdict;
 static bool have_verdict;
 static bool reject_write;
-static unsigned clock_reads;
+static unsigned clock_reads, writes;
 
 static void *lookup(void *map, const void *key)
 {
     if (map == &counters)
         return &counts[*(const __u32 *)key];
+    /* Neither mode should consult a packet-time configuration map. */
+    if (map == &early_active)
+        return NULL;
+    assert(map == &decisions);
     return have_verdict ? &verdict : NULL;
 }
 
@@ -42,6 +46,7 @@ static long store_bytes(struct __sk_buff *skb, __u32 offset, const void *data, _
 {
     assert(offset <= skb->len && length <= skb->len - offset);
     assert(flags == BPF_F_RECOMPUTE_CSUM);
+    ++writes;
     if (reject_write)
         return -1;
     memcpy(packet + offset, data, length);
@@ -89,6 +94,72 @@ static int parse(const __u8 *options, size_t count, __u8 protocol, __u8 length_f
     return result;
 }
 
+static unsigned ipv4_checksum(void)
+{
+    unsigned sum = 0;
+    for (unsigned i = 14; i < 34; i += 2)
+        sum += read_be16(packet + i);
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    return ~sum & 0xffff;
+}
+
+static void check_wash(bool ipv6, bool enabled, unsigned input, unsigned expected,
+                       unsigned counter, bool washed)
+{
+    struct __sk_buff skb = { .len = ipv6 ? 74 : 42 };
+    const unsigned traffic = (input << 2) | 3;
+    if (ipv6) {
+        assert(!parse(NULL, 0, IPPROTO_UDP, 0, 20, 0));
+        packet[14] |= traffic >> 4;
+        packet[15] = (traffic << 4) | 7;
+    } else {
+        memset(packet, 0, sizeof(packet));
+        packet[12] = 8;
+        packet[14] = 0x45;
+        packet[15] = traffic;
+        packet[17] = 28;
+        packet[22] = 64;
+        packet[23] = IPPROTO_UDP;
+        unsigned check = ipv4_checksum();
+        packet[24] = check >> 8;
+        packet[25] = check;
+    }
+    writes = 0;
+    memset(counts, 0, sizeof(counts));
+    assert((enabled ? fpe_wash_lan(&skb) : fpe_mark_lan(&skb)) == TC_ACT_UNSPEC);
+    assert(counts[counter] == 1 && counts[fpe_washed] == washed);
+    assert(writes == (washed || counter == fpe_marked || reject_write));
+    assert(counts[fpe_write_error] == reject_write);
+    unsigned after = ipv6 ? (read_be16(packet + 14) >> 4) & 255 : packet[15];
+    assert(after == ((expected << 2) | 3));
+    assert(ipv6 ? (packet[15] & 15) == 7 : ipv4_checksum() == 0);
+}
+
+static void wash_cases(bool ipv6)
+{
+    have_verdict = false;
+    check_wash(ipv6, false, 46, 46, fpe_unmatched, false);
+    check_wash(ipv6, true, 46, 0, fpe_unmatched, true);
+    check_wash(ipv6, true, 0, 0, fpe_unmatched, false);
+    reject_write = true;
+    check_wash(ipv6, true, 46, 46, fpe_unmatched, false);
+    reject_write = false;
+    have_verdict = true;
+    verdict = (struct decision){ .expires_ns = 10, .observe = 1 };
+    check_wash(ipv6, false, 46, 46, fpe_expired, false);
+    check_wash(ipv6, true, 46, 0, fpe_expired, true);
+    verdict.expires_ns = 20;
+    check_wash(ipv6, true, 46, 46, fpe_observed, false);
+    verdict.observe = 0;
+    verdict.dscp = 26;
+    check_wash(ipv6, true, 46, 26, fpe_marked, false);
+    verdict.preserve = 1ULL << 46;
+    check_wash(ipv6, true, 46, 46, fpe_preserved, false);
+    verdict.dscp = 0;
+    check_wash(ipv6, true, 8, 0, fpe_marked, false);
+}
+
 int main(void)
 {
     const __u8 destination[] = {IPPROTO_DSTOPTS};
@@ -131,27 +202,29 @@ int main(void)
     struct __sk_buff skb = { .len = 74 };
     assert(!parse(NULL, 0, IPPROTO_UDP, 0, 20, 0));
     packet[20] = IPPROTO_ICMPV6;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_parser_skip] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_parser_skip] == 1);
     packet[20] = IPPROTO_UDP;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_unmatched] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_unmatched] == 1);
     have_verdict = true;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_expired] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_expired] == 1);
     verdict.expires_ns = 20;
     verdict.observe = 1;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_observed] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_observed] == 1);
     verdict.observe = 0;
     verdict.dscp = 26;
     verdict.preserve = 1;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_preserved] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_preserved] == 1);
     verdict.preserve = 0;
     reject_write = true;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_write_error] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_write_error] == 1);
     assert(packet[14] == 0x60 && packet[15] == 0);
     reject_write = false;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_marked] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_marked] == 1);
     assert(clock_reads > 0);
     clock_reads = 0;
     verdict.expires_ns = ~0ULL;
-    assert(mark_packet(&skb, 0) == TC_ACT_UNSPEC && counts[fpe_unchanged] == 1);
+    assert(fpe_mark_lan(&skb) == TC_ACT_UNSPEC && counts[fpe_unchanged] == 1);
     assert(clock_reads == 0);
+    wash_cases(false);
+    wash_cases(true);
 }

@@ -101,6 +101,13 @@ async function verify() {
         assert.equal(formatIdentity(detail.flow, true), text);
     }
 
+    const badge = new Function(liveflowsSrc.match(/function externalDSCP[\s\S]*?\n}/)[0] + '; return externalDSCP;')();
+    assert.equal(badge(byId[11]), true);
+    assert.equal(badge({upload_dscp: 8}), true);
+    assert.equal(badge({upload_dscp: 0, download_dscp: null}), false);
+    for (const action of ['mark', 'observe'])
+        assert.equal(badge({download_dscp: 46, decision: {action}}), false);
+
     const decisionBlock = liveflowsSrc.match(/function nativeDecision[\s\S]*?\n}/);
     assert(decisionBlock);
     const formatDecision = new Function(decisionBlock[0] + '; return nativeDecision;')();

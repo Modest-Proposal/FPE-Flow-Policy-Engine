@@ -43,10 +43,12 @@ case "$1" in
     if [ "${source:-native}" = native ]; then
         mode=$(/sbin/uci -q get fpe.main.native_conntrack_mode)
         early=$(/sbin/uci -q get fpe.main.early_marking)
+        wash=false
+        [ "$(/sbin/uci -q get fpe.main.strict_wash)" != 1 ] || wash=true
         if [ "${early:-0}" = 1 ]; then
-            runtime=',"native_runtime":{"effective_workers":'${workers:-1}',"conntrack_mode":"'${mode:-timestamp}'","marking_mode":"early"},"tc_bpf":{"marking_mode":"early","early_rules":3}'
+            runtime=',"native_runtime":{"effective_workers":'${workers:-1}',"conntrack_mode":"'${mode:-timestamp}'","marking_mode":"early"},"tc_bpf":{"strict_wash":'$wash',"marking_mode":"early","early_rules":3}'
         else
-            runtime=',"native_runtime":{"effective_workers":'${workers:-1}',"conntrack_mode":"'${mode:-timestamp}'","marking_mode":"stock"},"tc_bpf":{"marking_mode":"stock","early_reason":"disabled","early_rules":0}'
+            runtime=',"native_runtime":{"effective_workers":'${workers:-1}',"conntrack_mode":"'${mode:-timestamp}'","marking_mode":"stock"},"tc_bpf":{"strict_wash":'$wash',"marking_mode":"stock","early_reason":"disabled","early_rules":0}'
         fi
     fi
     printf '{"pid":%s,"updated":%s%s}\\n' "$pid" "$(/bin/busybox date +%s)" "$runtime" > /var/run/fpe-native/enforcement.json;;
@@ -262,7 +264,14 @@ fail.unlink()
 
 # Early IPv4 and IPv6 first-packet marking: default '0', opt-in save '1'/'0', invalid rejection, and status readback.
 assert read()["configured"]["early_marking"] == "0"
-assert read()["marking"] == {"mode": "stock", "early_reason": "disabled", "early_rules": 0}
+assert read()["marking"] == {"strict_wash": False, "mode": "stock", "early_reason": "disabled", "early_rules": 0}
+assert read()["configured"]["strict_wash"] == "0"
+for bad in ("2", "yes", ""):
+    assert "strict wash" in save(**{**candidate, "strict_wash": bad})["error"]
+assert save(**{**candidate, "strict_wash": "1"})["ok"]
+assert read()["configured"]["strict_wash"] == "1" and read()["marking"]["strict_wash"] is True
+assert save(**{**candidate, "strict_wash": "0"})["ok"]
+assert read()["marking"]["strict_wash"] is False
 for bad_early in ("2", "yes", ""):
     assert "early marking" in save(**{**candidate, "early_marking": bad_early})["error"]
 assert save(**{**candidate, "early_marking": "0"}).get("unchanged") is True
@@ -270,7 +279,7 @@ assert save(**{**candidate, "early_marking": "1"})["ok"]
 early_report = read()
 assert early_report["configured"]["early_marking"] == "1"
 assert early_report["effective"]["marking_mode"] == "early"
-assert early_report["marking"] == {"mode": "early", "early_reason": None, "early_rules": 3}
+assert early_report["marking"] == {"strict_wash": False, "mode": "early", "early_reason": None, "early_rules": 3}
 assert save(**{**candidate, "early_marking": "1"}).get("unchanged") is True
 # Simulate stock fallback with early_reason while early_marking='1' is enabled.
 saved_early_status = status.read_text()
@@ -282,11 +291,11 @@ status.write_text(json.dumps({
 }) + "\n")
 fallback_report = read()
 assert fallback_report["configured"]["early_marking"] == "1"
-assert fallback_report["marking"] == {"mode": "stock", "early_reason": "missing_capability", "early_rules": 0}
+assert fallback_report["marking"] == {"strict_wash": None, "mode": "stock", "early_reason": "missing_capability", "early_rules": 0}
 status.write_text(saved_early_status)
 assert save(**{**candidate, "early_marking": "0"})["ok"]
 assert read()["configured"]["early_marking"] == "0"
-assert read()["marking"] == {"mode": "stock", "early_reason": "disabled", "early_rules": 0}
+assert read()["marking"] == {"strict_wash": False, "mode": "stock", "early_reason": "disabled", "early_rules": 0}
 
 # Native Recent Flows settings: bounds rejection, save, no-op, and preservation when queries disabled.
 assert "Check the capture interface" in save(**{**candidate, "native_recent_flows": "513"})["error"]

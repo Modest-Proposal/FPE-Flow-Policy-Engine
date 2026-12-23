@@ -12,8 +12,8 @@ case "$target" in
         mkdir -p "$dest/files" "$dest/source/src" "$dest/source/src/flowpolicy" "$dest/source/bpf"
         cp "$project/fpe/openwrt/Makefile" "$dest/"
         cp "$project/fpe/openwrt/fpe" "$project/fpe/openwrt/fpe.config" \
-            "$project/fpe/openwrt/ndpi-profile.uc" "$project/LICENSE" \
-            "$project/THIRD-PARTY-NOTICES.md" "$dest/files/"
+            "$project/fpe/openwrt/ndpi-profile.uc" "$project/fpe/policies/default-starter.json" \
+            "$project/LICENSE" "$project/THIRD-PARTY-NOTICES.md" "$dest/files/"
         cp "$project/LICENSE" "$dest/source/LICENSE"
         cp "$project/fpe/CMakeLists.txt" "$dest/source/"
         cp "$project/fpe/src/"*.[ch] "$dest/source/src/"

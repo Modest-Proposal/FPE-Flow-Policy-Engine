@@ -1,5 +1,5 @@
 {
-  "admin/services/fpe": {
+  "admin/network/fpe": {
     "title": "Flow Policy Engine",
     "order": 65,
     "action": {
@@ -18,7 +18,7 @@
     "action": { "type": "view", "path": "fpe/queues" },
     "depends": { "acl": ["luci-app-fpe"] }
   },
-  "admin/services/fpe/rules": {
+  "admin/network/fpe/rules": {
     "action": {
       "type": "view",
       "path": "fpe/rules"
@@ -29,10 +29,43 @@
       ]
     }
   },
-  "admin/services/fpe/settings": {
+  "admin/network/fpe/settings": {
     "action": {
       "type": "view",
       "path": "fpe/settings"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-fpe"
+      ]
+    }
+  },
+  "admin/services/fpe": {
+    "action": {
+      "type": "view",
+      "path": "fpe/redirect"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-fpe"
+      ]
+    }
+  },
+  "admin/services/fpe/rules": {
+    "action": {
+      "type": "view",
+      "path": "fpe/redirect"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-fpe"
+      ]
+    }
+  },
+  "admin/services/fpe/settings": {
+    "action": {
+      "type": "view",
+      "path": "fpe/redirect"
     },
     "depends": {
       "acl": [

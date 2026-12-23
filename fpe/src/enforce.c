@@ -42,6 +42,7 @@ struct retained_mark {
 
 struct enforcer {
     struct tc_backend *tc;
+    bool strict_wash;
     size_t capacity, active, peak, provisional;
     unsigned int ttl;
     unsigned long expired, write_errors;
@@ -60,6 +61,7 @@ struct enforcer *enforcer_open_tc(const char *object, const char *wan, const str
     struct enforcer *e = calloc(1, sizeof(*e) + capacity * sizeof(e->buckets[0]));
     if (!e)
         return NULL;
+    e->strict_wash = interfaces && interfaces->strict_wash;
     e->tc = tc_backend_open(object, wan, interfaces, download, capacity, require_all);
     if (!e->tc) {
         perror("FPE TC BPF startup");
@@ -305,7 +307,8 @@ int enforcer_restore_tc(struct enforcer *e, struct conntrack *tracker,
     struct restart_verdict saved;
     struct timespec clock;
     while (matches && fread(&saved, sizeof(saved), 1, file) == 1) {
-        if (!saved.started_ns || saved.dscp > 63 || (saved.original.family != AF_INET && saved.original.family != AF_INET6) ||
+        if (!saved.started_ns || (saved.dscp > 63 && !(e->strict_wash && saved.dscp == tc_observe)) ||
+            (saved.original.family != AF_INET && saved.original.family != AF_INET6) ||
             (saved.original.protocol != IPPROTO_TCP && saved.original.protocol != IPPROTO_UDP) ||
             clock_gettime(CLOCK_MONOTONIC, &clock) || saved.expires_ns <= monotonic_ns(clock) ||
             saved.expires_ns - monotonic_ns(clock) > (uint64_t)e->ttl * ns_per_second)
@@ -498,6 +501,13 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
         && (!slot->connection.started_ns || slot->connection.started_ns == connection->started_ns)
 #endif
         ;
+    /* Observe is a live exemption only in strict mode. Never inherit it. */
+    if (event == classification_observe) {
+        event = classification;
+        match = e->strict_wash;
+        dscp = tc_observe;
+        retain = false;
+    }
     if (event == classification_unresolved) {
         /* Midstream inspection after restart supplied no new verdict. */
         if (same_flow && slot->restored)

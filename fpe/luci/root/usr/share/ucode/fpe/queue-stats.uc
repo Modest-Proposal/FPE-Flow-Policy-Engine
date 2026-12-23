@@ -125,8 +125,6 @@ export function snapshot() {
     if (qdiscs == null)
         return { error: 'Traffic-control statistics failed, timed out or exceeded the snapshot limit.' };
     const now = clock(true);
-    const result = summarize(qdiscs, device => safeDevice(device) ? tcJSON(['-j', 'filter', 'show', 'dev', device, 'ingress'], filterLimit) : null,
-                             now[0] + now[1] / 1000000000);
-    result.history_available = !!fs.access('/usr/share/luci/menu.d/luci-app-statistics.json', 'r');
-    return result;
+    return summarize(qdiscs, device => safeDevice(device) ? tcJSON(['-j', 'filter', 'show', 'dev', device, 'ingress'], filterLimit) : null,
+                     now[0] + now[1] / 1000000000);
 };

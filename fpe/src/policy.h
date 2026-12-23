@@ -9,7 +9,7 @@
 struct json_object;
 struct policy_plan;
 enum { max_rules = 64, max_conditions = 512 };
-enum { default_retain_seconds = 30 };
+enum { default_retain_seconds = 15, max_retain_seconds = 3600 };
 enum retention_mode { retention_default, retention_off, retention_on };
 enum condition_type { application_is, category_is, application_contains, category_contains, all_of, any_of, negate };
 
@@ -51,7 +51,7 @@ struct policy {
 #ifdef FPE_TEST_ORDERED
     bool ordered;
 #endif
-    bool retention, legacy_retention;
+    bool retention, legacy_retention, strict_wash;
     int rule_count, condition_count;
     struct rule rules[max_rules];
     struct condition conditions[max_conditions];
@@ -62,7 +62,7 @@ bool policy_parse_cidr(const char *text, int *family_out, uint8_t addr_out[16], 
 #ifdef FPE_TEST_ORDERED
 int policy_load_test_ordered(struct policy *policy, const char *path);
 #endif
-void policy_configure_retention(struct policy *policy, bool enabled);
+void policy_configure_retention(struct policy *policy, bool enabled, unsigned int default_seconds);
 const struct rule *policy_match(const struct policy *policy, const char *application,
                                 const char *category, struct json_object *flow);
 enum policy_match_status { policy_match_error = -1, policy_match_resolved = 0, policy_match_unresolved };

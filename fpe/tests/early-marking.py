@@ -167,7 +167,7 @@ def stage(obj, ns, edge, policy, local, mac, packet, client, server, peer, wan, 
                     compare("local_port", port), compare("other_port", 49002))
 
     write(rule("Unknown", 1, 32, compare("local_port", 49011), compare("app", "HTTP")),
-          mark(49001), mark(49011))
+          mark(49001), mark(49011), mark(49170, None))
     status = policy.with_name("status")
     empty = policy.with_name("empty")
     empty.touch()
@@ -181,6 +181,9 @@ def stage(obj, ns, edge, policy, local, mac, packet, client, server, peer, wan, 
                   "--policy", str(policy), "--tc-bpf-object", str(stock),
                   *(("--tc-early-object", str(candidate)) if candidate else ()),
                   "--tc-upload-interface", "lan0", "--tc-wan-interface", "wan0")
+        strict = reason in (None, "disabled")
+        if strict:
+            argv += ("--tc-strict-wash",)
         if candidate and not mask and not reason:
             saved = policy.read_text()
             write(*(mark(port) for port in range(49010, 49027)))
@@ -203,7 +206,12 @@ def stage(obj, ns, edge, policy, local, mac, packet, client, server, peer, wan, 
                 assert tc["attached"] == 2 and tc.get("early_reason") == reason, tc
                 assert tc["marking_mode"] == data["native_runtime"]["marking_mode"] == (
                     "stock" if reason else "early")
-                assert tc["early_rules"] == 1, tc
+                assert tc["strict_wash"] is strict
+                assert tc["early_rules"] == (2 if strict else 1), tc
+                if strict:
+                    packet(True, 49170, 8)  # Explicit Observe
+                    packet(True, 49171, 0)  # Unregistered CS1 -> CS0 before CAKE
+                    packet(False, 49171, 0)
             finally:
                 if daemon.poll() is None:
                     daemon.terminate()
@@ -332,6 +340,16 @@ def stage(obj, ns, edge, policy, local, mac, packet, client, server, peer, wan, 
                 assert json.loads(marker.stdout.readline())["early_rules"] == 1
                 packet(True, 49001, expected)
                 packet(False, 49001, expected)
+            # #13: stale non-grace decision after conntrack destroy must not leak onto tuple reuse.
+            marker.stdin.write("+")
+            marker.stdin.flush()
+            assert json.loads(marker.stdout.readline())["early_rules"] == 1
+            packet(True, 49001, 0)
+            run(*ns(edge, "conntrack", "-D", "-p", "udp", "-s", local, "--sport", "49001", "--dport", "49002"))
+            packet(True, 49001, 26)
+            marker.stdin.write("-")
+            marker.stdin.flush()
+            assert json.loads(marker.stdout.readline())["early_rules"] == 1
             packet(False, 49901, 8)  # unsolicited
             packet(False, 49901, 8)  # confirmed original direction
             packet(True, 49011, 8)   # unknown higher priority

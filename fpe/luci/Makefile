@@ -1,7 +1,10 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-fpe
-PKG_VERSION:=0.2.1
+# Versioned independently from the core fpe engine package.
+# Keep PKG_VERSION aligned for public releases; bump PKG_RELEASE independently
+# on UI-only builds without rebuilding fpe.
+PKG_VERSION:=0.2.2
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
@@ -12,10 +15,15 @@ define Package/luci-app-fpe
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=Flow Policy Engine
+  TITLE:=LuCI support for Flow Policy Engine
   DEPENDS:=+luci-base +ucode +ucode-mod-fs +ucode-mod-socket +ucode-mod-uci +flock
-  EXTRA_DEPENDS:=fpe (>=0.2.1-r1)
+  # Minimum compatible fpe engine IPC/schema version (only bump on breaking IPC changes).
+  EXTRA_DEPENDS:=fpe (>=0.2.2-r1)
   PKGARCH:=all
+endef
+
+define Package/luci-app-fpe/description
+ LuCI web interface for Flow Policy Engine (rules, live flows, queues, and runtime settings).
 endef
 
 define Build/Prepare
@@ -36,13 +44,6 @@ endef
 define Package/luci-app-fpe/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT:-}" ]; then
-	if [ -x /etc/init.d/fpe-live ]; then
-		/etc/init.d/fpe-live disable 2>/dev/null || true
-		/etc/init.d/fpe-live stop 2>/dev/null || true
-	else
-		rm -f /etc/rc.d/[SK]*fpe-live
-		ubus call service delete '{"name":"fpe-live"}' 2>/dev/null || true
-	fi
 	/etc/init.d/rpcd reload
 	rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
 fi

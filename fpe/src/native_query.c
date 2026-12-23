@@ -25,7 +25,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { max_request = 224, client_usec = 250000, cursor_usec = 5000000, page_usec = 125000 };
+enum { max_request = 224, client_usec = 500000, cursor_usec = 5000000, page_usec = 500000 };
 
 enum { socket_path_limit = sizeof(((struct sockaddr_un *)0)->sun_path) };
 struct native_query {

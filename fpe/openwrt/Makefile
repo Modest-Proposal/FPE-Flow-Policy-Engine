@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fpe
-PKG_VERSION:=0.2.1
+PKG_VERSION:=0.2.2
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-2.0-or-later AND LGPL-3.0-or-later
 PKG_LICENSE_FILES:=LICENSE
@@ -9,7 +9,7 @@ PKG_BUILD_PARALLEL:=1
 
 NDPI_COMMIT:=c8443f9747efa204fe8673f1fae99f462267d1f5
 NDPI_HASH:=866b0bca45051de17dea2c7ab097033ed3499ab2f59ad99cd85bdef45ac89b76
-NDPI_BUILD_JOBS?=4
+NDPI_BUILD_JOBS?=$(shell nproc 2>/dev/null || echo 4)
 
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/cmake.mk
@@ -30,7 +30,7 @@ FPE_EFFECTIVE_NDPI_COMMIT:=$(strip $(FPE_NATIVE_DPI_COMMIT))
 endif
 
 CMAKE_OPTIONS += -DFPE_BUILD_BPF=ON -DFPE_BUILD_MARK_CT=ON -DFPE_NATIVE_PARALLEL=ON \
-	-DFPE_BUILD_VERSION="$(PKG_VERSION)-r$(PKG_RELEASE)" \
+	-DFPE_BUILD_VERSION="$(if $(filter 1,$(PKG_RELEASE)),$(PKG_VERSION),$(PKG_VERSION)-r$(PKG_RELEASE))" \
 	-DFPE_SOURCE_REVISION="$(strip $(FPE_SOURCE_REVISION))" \
 	-DFPE_NDPI_COMMIT="$(FPE_EFFECTIVE_NDPI_COMMIT)" \
 	-DFPE_NDPI_ROOT="$(FPE_NDPI_INSTALL_DIR)" \
@@ -106,6 +106,7 @@ define Package/fpe/install
 	$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/bpf/fpe-pair.bpf.o $(1)/usr/lib/bpf/
 	$(INSTALL_DATA) ./files/LICENSE $(1)/usr/share/fpe/LICENSE
 	$(INSTALL_DATA) ./files/THIRD-PARTY-NOTICES.md $(1)/usr/share/fpe/THIRD-PARTY-NOTICES.md
+	$(INSTALL_DATA) ./files/default-starter.json $(1)/usr/share/fpe/default-starter.json
 	$(INSTALL_DATA) $(FPE_NDPI_INSTALL_DIR)/share/fpe/COPYING-nDPI $(1)/usr/share/fpe/COPYING-nDPI
 	$(INSTALL_DATA) $(FPE_NDPI_INSTALL_DIR)/share/fpe/ndpi-provenance.txt $(1)/usr/share/fpe/ndpi-provenance.txt
 endef
