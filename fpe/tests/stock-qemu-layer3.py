@@ -384,7 +384,11 @@ class QemuGuest:
         except queue.Empty:
             return False
         if chunk is None:
-            raise RuntimeError("QEMU serial console closed unexpectedly")
+            rc = self.proc.poll()
+            tail = self._buf[-2000:].strip()
+            raise RuntimeError(
+                f"QEMU serial console closed unexpectedly (rc={rc}). Output:\n{tail}"
+            )
         self._buf += chunk
         return True
 
@@ -415,7 +419,11 @@ class QemuGuest:
             try:
                 chunk = self._queue.get_nowait()
                 if chunk is None:
-                    raise RuntimeError("QEMU serial console closed unexpectedly")
+                    rc = self.proc.poll()
+                    tail = self._buf[-2000:].strip()
+                    raise RuntimeError(
+                        f"QEMU serial console closed unexpectedly (rc={rc}). Output:\n{tail}"
+                    )
             except queue.Empty:
                 break
         self._buf = ""
@@ -554,9 +562,9 @@ def main() -> int:
             "-serial", "stdio",
             "-monitor", "none",
             "-netdev", "user,id=lan0,restrict=on,net=192.168.100.0/24",
-            "-device", "virtio-net-pci,netdev=lan0",
+            "-device", "virtio-net-pci,netdev=lan0,romfile=",
             "-netdev", "user,id=wan0,net=10.0.2.0/24",
-            "-device", "virtio-net-pci,netdev=wan0",
+            "-device", "virtio-net-pci,netdev=wan0,romfile=",
         ]
         print(f"[qemu] Booting {image_path.name} ...", flush=True)
         guest = QemuGuest(qemu_cmd, timeout=args.timeout)
