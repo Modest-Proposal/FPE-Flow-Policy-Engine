@@ -86,7 +86,7 @@ jobs:
           node fpe/tests/onboarding-and-l3-rpc.cjs
 
   build-apk:
-    name: OpenWrt ${{ env.OPENWRT_VERSION }} SDK (${{ matrix.pkg_arch }})
+    name: OpenWrt 25.12 SDK (${{ matrix.pkg_arch }})
     needs: [changes]
     if: ${{ !github.event.repository.private && needs.changes.outputs.run == 'true' }}
     runs-on: ubuntu-latest
@@ -302,7 +302,7 @@ jobs:
           retention-days: 14
 
   qemu-layer3:
-    name: Stock OpenWrt ${{ env.OPENWRT_VERSION }} QEMU Layer 3 (aarch64_generic)
+    name: Stock OpenWrt 25.12 QEMU Layer 3 (aarch64_generic)
     needs: [build-apk]
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04-arm
