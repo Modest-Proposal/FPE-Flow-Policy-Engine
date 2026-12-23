@@ -3,6 +3,13 @@ name: Publish OpenWrt APK Feed
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      keep:
+        description: 'Number of recent releases to include in the feed'
+        required: false
+        type: string
+        default: '3'
   workflow_dispatch:
     inputs:
       keep:

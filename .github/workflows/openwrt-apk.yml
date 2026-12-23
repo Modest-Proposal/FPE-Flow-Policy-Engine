@@ -1,0 +1,403 @@
+name: OpenWrt 25.12 SDK APK Build & Test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'fpe/src/**'
+      - 'fpe/bpf/**'
+      - 'fpe/CMakeLists.txt'
+      - 'fpe/openwrt/**'
+      - 'fpe/luci/**'
+      - 'fpe/policies/**'
+      - 'fpe/tests/native-openwrt-adapter.sh'
+      - 'fpe/tests/stock-qemu-layer3.py'
+      - 'fpe/tests/stock-compatibility.py'
+      - '.github/workflows/openwrt-apk.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OPENWRT_VERSION: '25.12.6'
+  LLVM_BPF_VERSION: '21.1.6'
+  NDPI_COMMIT: 'c8443f9747efa204fe8673f1fae99f462267d1f5'
+
+jobs:
+  changes:
+    name: Detect OpenWrt Changes
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether OpenWrt APK build is needed
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]] || [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BEFORE="${{ github.event.before }}"
+          if [[ -z "${BEFORE}" ]] || [[ "${BEFORE}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
+          else
+            CHANGED="$(git diff --name-only "${BEFORE}..${GITHUB_SHA}")"
+          fi
+          RUN=false
+          while IFS= read -r file; do
+            case "${file}" in
+              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/luci/*|fpe/policies/*|fpe/tests/native-openwrt-adapter.sh|fpe/tests/stock-qemu-layer3.py|fpe/tests/stock-compatibility.py|.github/workflows/openwrt-apk.yml)
+                RUN=true
+                break
+                ;;
+            esac
+          done <<< "${CHANGED}"
+          echo "run=${RUN}" >> "$GITHUB_OUTPUT"
+
+  openwrt-adapter:
+    name: OpenWrt Init Adapter & Static Checks
+    needs: [changes]
+    if: ${{ !github.event.repository.private && needs.changes.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify init scripts and OpenWrt adapter fixture
+        run: |
+          test -x fpe/openwrt/fpe
+          test -x fpe/openwrt/stage-sdk.sh
+          sh -n fpe/openwrt/fpe
+          sh -n fpe/openwrt/stage-sdk.sh
+          sh fpe/tests/native-openwrt-adapter.sh
+          node fpe/tests/onboarding-and-l3-rpc.cjs
+
+  build-apk:
+    name: OpenWrt ${{ env.OPENWRT_VERSION }} SDK (${{ matrix.pkg_arch }})
+    needs: [changes]
+    if: ${{ !github.event.repository.private && needs.changes.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Add future architectures (e.g. x86/64) by uncommenting or adding matrix entries here.
+          - target: armsr
+            subtarget: armv8
+            pkg_arch: aarch64_generic
+            sdk_file: openwrt-sdk-25.12.6-armsr-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: cbf3343bc3d6dc6180fc84077b966c13596a79904adaadbfe68409d563b0b596
+            llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+            llvm_bpf_sha256: 3f07164c83d2965bc8685bbb1f1efda4539e9c86e42779f52808655b039df574
+            build_luci: true
+          # - target: x86
+          #   subtarget: '64'
+          #   pkg_arch: x86_64
+          #   sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+          #   sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
+          #   llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+          #   llvm_bpf_sha256: 7db8487187142057f11c0519c1c85910114625370f008a7ac1104820a8f6b67f
+          #   build_luci: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenWrt SDK host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake build-essential ca-certificates clang cmake curl file \
+            gawk gettext git libncurses-dev libtool libssl-dev llvm-dev patch \
+            pkg-config python3 rsync swig unzip wget xz-utils zlib1g-dev zstd
+
+      - name: Cache OpenWrt SDK & LLVM-BPF downloads
+        uses: actions/cache@v4
+        with:
+          path: .sdk-dl-cache
+          key: openwrt-sdk-${{ env.OPENWRT_VERSION }}-${{ matrix.target }}-${{ matrix.subtarget }}-${{ matrix.sdk_sha256 }}-${{ matrix.llvm_bpf_sha256 }}
+
+      - name: Cache pinned static libnDPI prefix (${{ matrix.pkg_arch }})
+        id: ndpi-cache
+        uses: actions/cache@v4
+        with:
+          path: .sdk-ndpi-cache
+          key: openwrt-ndpi-${{ env.OPENWRT_VERSION }}-${{ matrix.pkg_arch }}-${{ env.NDPI_COMMIT }}
+
+      - name: Download, verify, and unpack OpenWrt SDK + LLVM-BPF toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${{ matrix.target }}/${{ matrix.subtarget }}"
+          mkdir -p .sdk-dl-cache sdk-work
+
+          fetch_verified() {
+            local file="$1" expected="$2"
+            if [ ! -f ".sdk-dl-cache/${file}" ] || ! printf '%s  .sdk-dl-cache/%s\n' "${expected}" "${file}" | sha256sum -c - >/dev/null 2>&1; then
+              curl -fsSL --retry 3 "${BASE_URL}/${file}" -o ".sdk-dl-cache/${file}"
+              printf '%s  .sdk-dl-cache/%s\n' "${expected}" "${file}" | sha256sum -c -
+            fi
+          }
+
+          fetch_verified "${{ matrix.sdk_file }}" "${{ matrix.sdk_sha256 }}"
+          fetch_verified "${{ matrix.llvm_bpf_file }}" "${{ matrix.llvm_bpf_sha256 }}"
+
+          tar --zstd -xf ".sdk-dl-cache/${{ matrix.sdk_file }}" -C sdk-work --strip-components=1
+          tar --zstd -xf ".sdk-dl-cache/${{ matrix.llvm_bpf_file }}" -C sdk-work
+          mkdir -p sdk-work/staging_dir/host
+          ln -sfn "${PWD}/sdk-work/llvm-bpf" sdk-work/staging_dir/host/llvm-bpf
+
+          test -x sdk-work/llvm-bpf/bin/clang
+          sdk-work/llvm-bpf/bin/clang --version | head -n 1
+
+      - name: Prepare SDK feeds and stage fpe / luci-app-fpe
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${PWD}/sdk-work"
+          (
+            cd "${SDK}"
+            ./scripts/feeds update base
+            ./scripts/feeds install libjson-c libmnl libbpf
+            # Enable official OpenWrt prebuilt LLVM-BPF 21.1.6 toolchain (include/bpf.mk)
+            cat >> .config << 'EOF'
+          CONFIG_BPF_TOOLCHAIN_NONE=n
+          CONFIG_BPF_TOOLCHAIN_HOST=n
+          CONFIG_BPF_TOOLCHAIN_BUILD_LLVM=y
+          CONFIG_HAS_BPF_TOOLCHAIN=y
+          CONFIG_NEED_BPF_TOOLCHAIN=y
+          CONFIG_USE_LLVM_BUILD=y
+          CONFIG_DEVEL=y
+          EOF
+            make defconfig
+          )
+          sh fpe/openwrt/stage-sdk.sh "${SDK}" fpe
+          if [ "${{ matrix.build_luci }}" = "true" ]; then
+            sh fpe/openwrt/stage-sdk.sh "${SDK}" luci-app-fpe
+          fi
+
+      - name: Compile fpe and luci-app-fpe APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${PWD}/sdk-work"
+          NDPI_CACHE="${PWD}/.sdk-ndpi-cache"
+          REV="${GITHUB_SHA::12}"
+          JOBS="$(nproc)"
+
+          if [ -f "${NDPI_CACHE}/lib/libndpi.a" ] && \
+             [ -f "${NDPI_CACHE}/share/fpe/COPYING-nDPI" ] && \
+             [ -f "${NDPI_CACHE}/share/fpe/ndpi-provenance.txt" ]; then
+            echo "==> Reusing cached static libnDPI prefix from ${NDPI_CACHE}"
+            make -C "${SDK}" package/fpe/compile \
+              FPE_SOURCE_REVISION="${REV}" \
+              FPE_NATIVE_DPI_PREFIX="${NDPI_CACHE}" \
+              FPE_NATIVE_DPI_COMMIT="${NDPI_COMMIT}" \
+              -j"${JOBS}" V=s
+          else
+            echo "==> Building pinned static libnDPI (${NDPI_COMMIT}) with NDPI_BUILD_JOBS=${JOBS}"
+            make -C "${SDK}" package/fpe/configure \
+              FPE_SOURCE_REVISION="${REV}" \
+              NDPI_BUILD_JOBS="${JOBS}" \
+              -j"${JOBS}" V=s
+            NDPI_BUILT="$(find "${SDK}/build_dir" -maxdepth 3 -type d -name ndpi-install | head -n 1)"
+            if [ -n "${NDPI_BUILT}" ] && [ -f "${NDPI_BUILT}/lib/libndpi.a" ]; then
+              rm -rf "${NDPI_CACHE}"
+              cp -a "${NDPI_BUILT}" "${NDPI_CACHE}"
+              echo "==> Populated libnDPI cache at ${NDPI_CACHE}"
+            fi
+            make -C "${SDK}" package/fpe/compile \
+              FPE_SOURCE_REVISION="${REV}" \
+              NDPI_BUILD_JOBS="${JOBS}" \
+              -j"${JOBS}" V=s
+          fi
+
+          if [ "${{ matrix.build_luci }}" = "true" ]; then
+            make -C "${SDK}" package/luci-app-fpe/compile -j"${JOBS}" V=s
+          fi
+
+      - name: Verify APK metadata, stock BPF purity, and normalize output filenames
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${PWD}/sdk-work"
+          APK="${SDK}/staging_dir/host/bin/apk"
+          PKG_DIR="${SDK}/bin/packages/${{ matrix.pkg_arch }}/base"
+          OUT="${PWD}/apk-out"
+          mkdir -p "${OUT}"
+
+          FPE_RAW="$(find "${PKG_DIR}" -maxdepth 1 -name 'fpe-*.apk' | head -n 1)"
+          test -f "${FPE_RAW}"
+
+          extract_field() {
+            "${APK}" adbdump "$1" | awk -v key="$2" '
+              $0 ~ "^[[:space:]]*" key ":" {
+                sub("^[[:space:]]*" key ":[[:space:]]*", "")
+                gsub(/^["'\'']|["'\'']$/, "")
+                print
+                exit
+              }
+            '
+          }
+
+          FPE_NAME="$(extract_field "${FPE_RAW}" name)"
+          FPE_VER="$(extract_field "${FPE_RAW}" version)"
+          FPE_ARCH="$(extract_field "${FPE_RAW}" arch)"
+          echo "fpe metadata: name=${FPE_NAME} version=${FPE_VER} arch=${FPE_ARCH}"
+          test "${FPE_NAME}" = "fpe"
+          test "${FPE_ARCH}" = "${{ matrix.pkg_arch }}"
+
+          # Confirm zero AppleDouble entries and zero enhanced-only dependencies
+          test "$("${APK}" adbdump "${FPE_RAW}" | grep -c '\._' || true)" -eq 0
+          if "${APK}" adbdump "${FPE_RAW}" | grep -qE 'kmod-nf-conntrack-netlink|bpftool|ndpid'; then
+            echo "ERROR: unexpected enhanced-only or legacy dependency in ${FPE_RAW}" >&2
+            exit 1
+          fi
+
+          # Extract APK to audit stock BPF objects, keep.d, and starter policy non-destructiveness
+          AUDIT_DIR="$(mktemp -d)"
+          trap 'rm -rf "${AUDIT_DIR}"' EXIT
+          "${APK}" extract --allow-untrusted --destination "${AUDIT_DIR}" "${FPE_RAW}"
+          test -f "${AUDIT_DIR}/lib/upgrade/keep.d/fpe"
+          test -f "${AUDIT_DIR}/usr/share/fpe/default-starter.json"
+          test ! -e "${AUDIT_DIR}/etc/fpe/policy.json"
+          python3 fpe/tests/stock-compatibility.py "${AUDIT_DIR}/usr/lib/bpf" --objects-only
+
+          FPE_NORM="fpe-${FPE_VER}-openwrt-${FPE_ARCH}.apk"
+          cp "${FPE_RAW}" "${OUT}/${FPE_NORM}"
+
+          if [ "${{ matrix.build_luci }}" = "true" ]; then
+            LUCI_RAW="$(find "${PKG_DIR}" -maxdepth 1 -name 'luci-app-fpe-*.apk' | head -n 1)"
+            test -f "${LUCI_RAW}"
+            LUCI_NAME="$(extract_field "${LUCI_RAW}" name)"
+            LUCI_VER="$(extract_field "${LUCI_RAW}" version)"
+            LUCI_ARCH="$(extract_field "${LUCI_RAW}" arch)"
+            echo "luci metadata: name=${LUCI_NAME} version=${LUCI_VER} arch=${LUCI_ARCH}"
+            test "${LUCI_NAME}" = "luci-app-fpe"
+            test "${LUCI_ARCH}" = "noarch"
+            test "$("${APK}" adbdump "${LUCI_RAW}" | grep -c '\._' || true)" -eq 0
+            LUCI_NORM="luci-app-fpe-${LUCI_VER}-openwrt-all.apk"
+            cp "${LUCI_RAW}" "${OUT}/${LUCI_NORM}"
+          fi
+
+          (cd "${OUT}" && sha256sum *.apk > "SHA256SUMS-openwrt-${{ matrix.pkg_arch }}.txt")
+          cat "${OUT}/SHA256SUMS-openwrt-${{ matrix.pkg_arch }}.txt"
+
+      - name: Upload OpenWrt APK artifacts (${{ matrix.pkg_arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: fpe-openwrt-${{ matrix.pkg_arch }}
+          path: apk-out/*
+          retention-days: 14
+
+  qemu-layer3:
+    name: Stock OpenWrt ${{ env.OPENWRT_VERSION }} QEMU Layer 3 (aarch64_generic)
+    needs: [build-apk]
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built aarch64_generic APKs
+        uses: actions/download-artifact@v4
+        with:
+          name: fpe-openwrt-aarch64_generic
+          path: apk-in
+
+      - name: Install QEMU aarch64 system emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "KVM acceleration available"
+          else
+            echo "KVM unavailable on runner; stock-qemu-layer3.py will use TCG fallback"
+          fi
+
+      - name: Cache verified OpenWrt ${{ env.OPENWRT_VERSION }} initramfs image
+        uses: actions/cache@v4
+        with:
+          path: .qemu-image-cache
+          key: openwrt-qemu-img-${{ env.OPENWRT_VERSION }}-armsr-armv8
+
+      - name: Run Stock OpenWrt 25.12 QEMU Layer 3 verification
+        run: |
+          set -euo pipefail
+          FPE_APK="$(find apk-in -maxdepth 1 -name 'fpe-*-openwrt-aarch64_generic.apk' | head -n 1)"
+          LUCI_APK="$(find apk-in -maxdepth 1 -name 'luci-app-fpe-*-openwrt-all.apk' | head -n 1)"
+          test -f "${FPE_APK}"
+          test -f "${LUCI_APK}"
+          python3 fpe/tests/stock-qemu-layer3.py \
+            --fpe-apk "${FPE_APK}" \
+            --luci-apk "${LUCI_APK}" \
+            --cache-dir "${PWD}/.qemu-image-cache" \
+            --cpus 4 \
+            --memory 1024 \
+            --timeout 300
+
+  release:
+    name: Publish OpenWrt APKs to GitHub Release
+    needs: [openwrt-adapter, build-apk, qemu-layer3]
+    if: ${{ !github.event.repository.private && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all OpenWrt APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fpe-openwrt-*
+          path: openwrt-release
+          merge-multiple: true
+
+      - name: Merge SHA256SUMS.txt and attach APKs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd openwrt-release
+          cat SHA256SUMS-openwrt-*.txt | sort -u > apk-sums.txt
+          rm -f SHA256SUMS-openwrt-*.txt
+
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null; then
+              # Preserve non-APK checksums (e.g. Linux tarballs/debs) and replace updated APK entries
+              awk 'NR==FNR { seen[$2]=1; next } !($2 in seen)' apk-sums.txt SHA256SUMS.txt > base-sums.txt
+              cat base-sums.txt apk-sums.txt | sort -k2,2 -u > SHA256SUMS.txt
+              rm -f base-sums.txt
+            else
+              sort -k2,2 -u apk-sums.txt > SHA256SUMS.txt
+            fi
+            rm -f apk-sums.txt
+            gh release upload "${GITHUB_REF_NAME}" *.apk SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
+          else
+            sort -k2,2 -u apk-sums.txt > SHA256SUMS.txt
+            rm -f apk-sums.txt
+            gh release create "${GITHUB_REF_NAME}" *.apk SHA256SUMS.txt \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
+
+          echo "=== Final SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+
+  publish-feed:
+    name: Update Signed OpenWrt APK Feed
+    needs: [release]
+    if: ${{ !github.event.repository.private && startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-openwrt-feed.yml
+    secrets: inherit
