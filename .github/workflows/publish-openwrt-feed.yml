@@ -1,0 +1,52 @@
+name: Publish OpenWrt APK Feed
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'Number of recent releases to include in the feed'
+        required: false
+        default: '3'
+
+concurrency:
+  group: openwrt-apk-feed
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publish-feed:
+    name: Build, Sign & Publish OpenWrt 25.12 APK Feed
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    container:
+      image: alpine:edge
+    steps:
+      - name: Install feed tooling (apk-tools 3.x, gh, git, openssl)
+        run: |
+          apk --version
+          apk add --no-cache git github-cli openssl coreutils ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Build, verify, and publish signed gh-pages feed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FPE_FEED_SIGNING_KEY: ${{ secrets.FPE_FEED_SIGNING_KEY }}
+          KEEP: ${{ inputs.keep || '3' }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          if [ -z "${FPE_FEED_SIGNING_KEY}" ]; then
+            echo "Error: FPE_FEED_SIGNING_KEY secret is not configured." >&2
+            exit 1
+          fi
+          KEY_FILE=$(mktemp)
+          trap 'rm -f "$KEY_FILE"' EXIT
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "${FPE_FEED_SIGNING_KEY}" > "$KEY_FILE"
+          APK="$(command -v apk)" KEY="$KEY_FILE" REPO="$REPO" KEEP="$KEEP" \
+            sh fpe/openwrt/feed/publish.sh --push

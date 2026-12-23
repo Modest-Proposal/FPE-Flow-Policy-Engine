@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flow Policy Engine (FPE) — OpenWrt 25.12 Package Feed</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 2.5rem auto; padding: 0 1.25rem; line-height: 1.6; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    pre { padding: 0.9rem 1rem; border-radius: 8px; overflow-x: auto; background: rgba(127,127,127,0.12); }
+    a { color: #2563eb; }
+    @media (prefers-color-scheme: dark) { a { color: #60a5fa; } }
+  </style>
+</head>
+<body>
+  <h1>Flow Policy Engine (FPE) — OpenWrt 25.12 Feed</h1>
+  <p>Signed <code>apk</code> v3 package feed for <code>fpe</code> and <code>luci-app-fpe</code> on OpenWrt 25.12+.</p>
+
+  <h2>Quick Setup (OpenWrt 25.12+)</h2>
+  <pre><code>uclient-fetch -O - {{FEED_BASE}}/setup.sh | sh</code></pre>
+  <p>This installs the feed public key (<a href="fpe-feed.pem"><code>fpe-feed.pem</code></a>), adds the matching architecture repository under <code>/etc/apk/repositories.d/fpe.list</code>, registers both in <code>/etc/sysupgrade.conf</code>, and installs <code>fpe</code> and <code>luci-app-fpe</code> without <code>--allow-untrusted</code>.</p>
+
+  <h2>Manual Setup</h2>
+  <pre><code>uclient-fetch -O /etc/apk/keys/fpe-feed.pem {{FEED_BASE}}/fpe-feed.pem
+echo "{{FEED_BASE}}/openwrt-25.12/$(apk --print-arch)/packages.adb" &gt; /etc/apk/repositories.d/fpe.list
+apk update &amp;&amp; apk add fpe luci-app-fpe</code></pre>
+
+  <p>Source code, documentation, and release checksums: <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine">Modest-Proposal/FPE-Flow-Policy-Engine</a>.</p>
+</body>
+</html>
