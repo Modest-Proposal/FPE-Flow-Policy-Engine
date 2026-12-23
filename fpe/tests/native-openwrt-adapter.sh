@@ -57,9 +57,9 @@ cfg_native_flow_query=1
 cfg_tc_upload=eth8
 cfg_tc_wan=eth7
 reload_service
-grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --check-native$' "$trace"
+grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror --check-native$' "$trace"
 sed -n '/^fped /{p;q;}' "$trace" | grep -q -- '--check-native$'
-grep -q "^command $work/fped --native-capture eth8 .*--native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json$" "$trace"
+grep -q "^command $work/fped --native-capture eth8 .*--native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror$" "$trace"
 grep -q '^no_new_privs 1$' "$trace"
 grep -q '^command .* --user fpe ' "$trace"
 grep -q 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' "$trace"
@@ -158,14 +158,24 @@ if check_runtime native_conntrack_mode=unknown; then exit 1; fi
 : > "$trace"
 check_runtime strict_wash=0
 ! grep -q -- '--tc-strict-wash' "$trace"
+grep -q -- '--tc-dscp-mirror' "$trace"
+: > "$trace"
 check_runtime strict_wash=1
 grep -q -- '--tc-strict-wash .*--check-native$' "$trace"
+! grep -q -- '--tc-dscp-mirror' "$trace"
 : > "$trace"
 if check_runtime strict_wash=2; then exit 1; fi
+! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+: > "$trace"
+check_runtime dscp_mirror=0
+! grep -q -- '--tc-dscp-mirror' "$trace"
+: > "$trace"
+if check_runtime dscp_mirror=2; then exit 1; fi
 ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
 cfg_strict_wash=1
 reload_service
 grep -q '^command .*--tc-strict-wash' "$trace"
+! grep -q '^command .*--tc-dscp-mirror' "$trace"
 cfg_strict_wash=0
 : > "$trace"
 check_runtime early_marking=1

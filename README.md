@@ -187,7 +187,7 @@ FPE's CPU cost does **not** scale strictly with raw megabits per second:
 - `examples/starter-policy.json` — Ready-to-import 6-rule category-based starter policy aligned with CAKE `diffserv4` / `diffserv8`
 - `fpe/tests/` — Host unit tests, LuCI ACL/audit checks, OpenWrt adapter tests, stock-BPF compatibility checks, and repeatable stock OpenWrt 25.12.6 QEMU Layer 3 verification (`stock-qemu-layer3.py`)
 
-See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-install, rollback, and test instructions.
+See [fpe/README.md](fpe/README.md) for detailed Linux/OpenWrt build, clean-install, rollback, and test instructions. For high-power ARM64 and `x86_64` tuning, see the [Performance Tuning Guide](docs/performance-tuning.md).
 
 ## Licensing
 
