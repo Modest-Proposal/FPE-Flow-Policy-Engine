@@ -206,8 +206,8 @@ jobs:
               FPE_NATIVE_DPI_COMMIT="${NDPI_COMMIT}" \
               -j"${JOBS}" V=s
           else
-            echo "==> Building pinned static libnDPI (${NDPI_COMMIT}) with NDPI_BUILD_JOBS=${JOBS}"
-            make -C "${SDK}" package/fpe/configure \
+            echo "==> Building pinned static libnDPI (${NDPI_COMMIT}) and fpe with NDPI_BUILD_JOBS=${JOBS}"
+            make -C "${SDK}" package/fpe/compile \
               FPE_SOURCE_REVISION="${REV}" \
               NDPI_BUILD_JOBS="${JOBS}" \
               -j"${JOBS}" V=s
@@ -217,10 +217,6 @@ jobs:
               cp -a "${NDPI_BUILT}" "${NDPI_CACHE}"
               echo "==> Populated libnDPI cache at ${NDPI_CACHE}"
             fi
-            make -C "${SDK}" package/fpe/compile \
-              FPE_SOURCE_REVISION="${REV}" \
-              NDPI_BUILD_JOBS="${JOBS}" \
-              -j"${JOBS}" V=s
           fi
 
           if [ "${{ matrix.build_luci }}" = "true" ]; then
