@@ -71,7 +71,7 @@ jobs:
                 LUCI=true
                 WEB=true
                 ;;
-              fpe/luci/*|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs)
+              fpe/luci/*|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs|fpe/tests/onboarding-and-l3-rpc.cjs)
                 LUCI=true
                 ;;
               fpe/web/*|fpe/dist/fpe-web.service)
@@ -119,7 +119,7 @@ jobs:
             node --check "$f"
           done
           python3 fpe/tests/luci-acl-scope.py
-          for t in luci-polish-unit.cjs ruleaudit.cjs rule-priorities-unit.cjs evidence-module.cjs ordered-preview.cjs fpe-web-shim.cjs; do
+          for t in luci-polish-unit.cjs ruleaudit.cjs rule-priorities-unit.cjs evidence-module.cjs ordered-preview.cjs fpe-web-shim.cjs onboarding-and-l3-rpc.cjs; do
             node "fpe/tests/$t"
           done
 

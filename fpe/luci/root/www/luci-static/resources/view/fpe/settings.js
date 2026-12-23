@@ -836,6 +836,11 @@ return view.extend({
 		const unassignedHooks = fpe.marking_interfaces?.unassigned ?? [];
 		const initialHooks = {tc_upload:fpe.tc_upload ?? [],
 			tc_wan:fpe.tc_wan?.length ? fpe.tc_wan : fpe.wan ? [fpe.wan] : []};
+		const freshHooks = fpe.enabled !== '1' && !initialHooks.tc_upload.length && !initialHooks.tc_wan.length;
+		const displayedHooks = freshHooks ? {
+			tc_upload: fpe.suggested_interfaces?.lan ?? [],
+			tc_wan: fpe.suggested_interfaces?.wan ?? []
+		} : initialHooks;
 		const metrics = E('p', { role: 'status' });
 		const tcDetails = E('div');
 		const nativeDetails = E('div');
@@ -991,9 +996,9 @@ return view.extend({
 			wan: [_('WAN interface'), input(showHooks ? 'hidden' : 'text', fpe.wan,
 				{ placeholder: fpe.wan_hint, maxlength: 15 })],
 			...(showHooks ? {
-				tc_upload: ['', markingChoices(_('LAN upload marking'), fpe.marking_interfaces.lan, unassignedHooks, initialHooks.tc_upload,
+				tc_upload: ['', markingChoices(_('LAN upload marking'), fpe.marking_interfaces.lan, unassignedHooks, displayedHooks.tc_upload,
 					_('Select a bridge or its individual ports.'))],
-				tc_wan: ['', markingChoices(_('WAN download marking'), fpe.marking_interfaces.wan, unassignedHooks, initialHooks.tc_wan,
+				tc_wan: ['', markingChoices(_('WAN download marking'), fpe.marking_interfaces.wan, unassignedHooks, displayedHooks.tc_wan,
 					_('Select each internet-facing device to mark before shaping.'))]
 			} : {}),
 			zone: [_('Conntrack zone'), number(fpe.zone, 0, 65535)],

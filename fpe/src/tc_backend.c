@@ -24,12 +24,12 @@ struct ingress_hook {
     char name[IF_NAMESIZE];
     unsigned int index, master;
     int link, error;
-    bool lan;
+    bool lan, l3;
 };
 
 struct tc_backend {
     struct bpf_object *object;
-    struct bpf_program *legacy, *lan_marker, *wan_marker;
+    struct bpf_program *legacy, *lan_marker, *wan_marker, *wan_l3_marker;
     const char *early_reason;
     int generation;
     unsigned early_count;
@@ -37,11 +37,32 @@ struct tc_backend {
     int uplink, downlink, map, packet_map;
     unsigned int wan_index, upload_index, download_index;
     bool upload_ingress, download_egress;
-    int lan_program, wan_program;
+    int lan_program, wan_program, wan_l3_program;
     unsigned int hook_count, upload_count, lan_domain;
     struct ingress_hook hooks[2 * tc_interface_limit];
     char wan[IF_NAMESIZE], upload[IF_NAMESIZE], download[IF_NAMESIZE];
 };
+
+static bool is_l3_device(const char *name)
+{
+    char path[128], buf[32];
+    int len = snprintf(path, sizeof(path), "/sys/class/net/%s/type", name);
+    if (len <= 0 || (size_t)len >= sizeof(path))
+        return false;
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    bool ok = fgets(buf, sizeof(buf), f) != NULL;
+    fclose(f);
+    if (!ok)
+        return false;
+    char *end = NULL;
+    unsigned long value = strtoul(buf, &end, 10);
+    if (!end || end == buf || (*end != '\n' && *end != '\0'))
+        return false;
+    /* ARPHRD_PPP (512) and ARPHRD_NONE (65534) carry raw IP at offset 0. */
+    return value == 512UL || value == 65534UL;
+}
 
 static unsigned int bridge_master_index(const char *name)
 {
@@ -105,16 +126,19 @@ static void sync_ingress(struct tc_backend *backend)
         struct ingress_hook *hook = &backend->hooks[i];
         unsigned int index = if_nametoindex(hook->name);
         unsigned int master = index ? bridge_master_index(hook->name) : 0;
+        bool l3 = (!hook->lan && index) ? is_l3_device(hook->name) : false;
         bool changed = index != hook->index;
         bool domain_changed = hook->lan && backend->upload_count > 1 && master != hook->master;
-        if ((changed || domain_changed) && hook->link >= 0) {
+        bool type_changed = !hook->lan && l3 != hook->l3;
+        if ((changed || domain_changed || type_changed) && hook->link >= 0) {
             close(hook->link);
             hook->link = -1;
             fprintf(stderr, "FPE TC BPF detached from %s (%s)\n", hook->name,
-                    changed ? "device changed" : "attachment domain changed");
+                    changed ? "device changed" : (domain_changed ? "attachment domain changed" : "link type changed"));
         }
         hook->index = index;
         hook->master = master;
+        hook->l3 = l3;
         if (!index)
             hook->error = 0;
     }
@@ -139,12 +163,13 @@ static void sync_ingress(struct tc_backend *backend)
         }
         if (hook->link >= 0)
             continue;
-        hook->link = bpf_link_create(hook->lan ? backend->lan_program : backend->wan_program,
-                                     (int)hook->index, (enum bpf_attach_type)tcx_ingress, NULL);
+        int prog = hook->lan ? backend->lan_program :
+            (hook->l3 && backend->wan_l3_program >= 0 ? backend->wan_l3_program : backend->wan_program);
+        hook->link = bpf_link_create(prog, (int)hook->index, (enum bpf_attach_type)tcx_ingress, NULL);
         if (hook->link >= 0) {
             hook->error = 0;
-            fprintf(stderr, "FPE TC BPF attached: %s %s ingress\n",
-                    hook->lan ? "upload" : "download", hook->name);
+            fprintf(stderr, "FPE TC BPF attached: %s %s ingress%s\n",
+                    hook->lan ? "upload" : "download", hook->name, hook->l3 ? " (L3)" : "");
         } else {
             int error = errno ? errno : EIO;
             if (hook->error != error)
@@ -169,14 +194,23 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
         for (unsigned int i = 0; i < interfaces->wan_count; ++i)
             if (!add_ingress(backend, interfaces->wan[i], false))
                 return false;
+        unsigned int lan_present = 0, wan_present = 0;
         for (unsigned int i = 0; i < backend->hook_count; ++i) {
             backend->hooks[i].index = if_nametoindex(backend->hooks[i].name);
             backend->hooks[i].master = backend->hooks[i].index ? bridge_master_index(backend->hooks[i].name) : 0;
+            if (backend->hooks[i].index) {
+                if (backend->hooks[i].lan)
+                    ++lan_present;
+                else
+                    ++wan_present;
+            }
             if (require_all && !backend->hooks[i].index)
                 return false;
             if (backend->hooks[i].lan && backend->upload_count > 1 && !backend->lan_domain && backend->hooks[i].master)
                 backend->lan_domain = backend->hooks[i].master;
         }
+        if (!lan_present || !wan_present)
+            return false;
         for (unsigned int i = 0; i < backend->hook_count; ++i) {
             if (!backend->hooks[i].index)
                 continue;
@@ -232,8 +266,9 @@ static struct bpf_map *inspect_object(struct tc_backend *backend, const char *pa
     backend->legacy = select_marker(backend, "fpe_mark", "fpe_wash", !backend->hook_count);
     backend->lan_marker = select_marker(backend, "fpe_mark_lan", "fpe_wash_lan", backend->hook_count);
     backend->wan_marker = select_marker(backend, "fpe_mark_wan", "fpe_wash_wan", backend->hook_count);
+    backend->wan_l3_marker = select_marker(backend, "fpe_mark_wan_l3", "fpe_wash_wan_l3", backend->hook_count);
     struct bpf_map *map = bpf_object__find_map_by_name(backend->object, "decisions");
-    if (!map || (backend->hook_count ? (!backend->lan_marker || !backend->wan_marker) : !backend->legacy) ||
+    if (!map || (backend->hook_count ? (!backend->lan_marker || !backend->wan_marker || !backend->wan_l3_marker) : !backend->legacy) ||
         bpf_map__key_size(map) != sizeof(struct flow_key) ||
         bpf_map__value_size(map) != sizeof(struct decision)) {
         errno = EINVAL;
@@ -257,7 +292,8 @@ int tc_backend_check(const char *path, const char *wan, const struct tc_interfac
                      const char *download)
 {
     struct tc_backend backend = { .strict_wash = interfaces->strict_wash };
-    if (!configure_hooks(&backend, wan, interfaces, download, true)) {
+    bool require_all = interfaces->wan_count <= 1 && interfaces->upload_count <= 1;
+    if (!configure_hooks(&backend, wan, interfaces, download, require_all)) {
         fputs("Invalid or missing native TC BPF interface assignment\n", stderr);
         return -1;
     }
@@ -375,14 +411,28 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
     if (backend->hook_count) {
         backend->lan_program = bpf_program__fd(backend->lan_marker);
         backend->wan_program = bpf_program__fd(backend->wan_marker);
+        backend->wan_l3_program = backend->wan_l3_marker ? bpf_program__fd(backend->wan_l3_marker) : -1;
         sync_ingress(backend);
-        if (require_all) {
-            for (unsigned int i = 0; i < backend->hook_count; ++i) {
-                if (backend->hooks[i].link < 0) {
-                    errno = backend->hooks[i].error ? backend->hooks[i].error : ENODEV;
+        unsigned int lan_attached = 0, wan_attached = 0;
+        int first_error = 0;
+        for (unsigned int i = 0; i < backend->hook_count; ++i) {
+            if (backend->hooks[i].link >= 0) {
+                if (backend->hooks[i].lan)
+                    ++lan_attached;
+                else
+                    ++wan_attached;
+            } else {
+                if (!first_error)
+                    first_error = backend->hooks[i].error ? backend->hooks[i].error : ENODEV;
+                if (require_all) {
+                    errno = first_error;
                     goto fail;
                 }
             }
+        }
+        if (!lan_attached || !wan_attached) {
+            errno = first_error ? first_error : ENODEV;
+            goto fail;
         }
         return backend;
     }

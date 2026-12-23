@@ -181,22 +181,33 @@ static __always_inline int skip_ipv6_options(struct __sk_buff *skb, __u8 *protoc
 }
 
 static __always_inline int parse_packet(struct __sk_buff *skb, struct flow_key *key,
-                                         __u32 *network_offset, __u8 *rewrite_bytes)
+                                         __u32 *network_offset, __u8 *rewrite_bytes, _Bool l3)
 {
-    __u8 ethernet_type[2], scratch[40];
-    __u32 offset = 14;
+    __u8 scratch[40];
+    __u32 offset;
     __u32 transport;
+    __u16 type;
 
-    if (read_packet(skb, 12, ethernet_type, sizeof(ethernet_type)))
-        return -1;
-    __u16 type = read_be16(ethernet_type);
-    for (int i = 0; i < 2; ++i) {
-        if (type != 0x8100 && type != 0x88a8)
-            break;
-        if (read_packet(skb, offset + 2, ethernet_type, sizeof(ethernet_type)))
+    if (l3) {
+        __u8 ver;
+        offset = 0;
+        if (read_packet(skb, 0, &ver, 1))
+            return -1;
+        type = (ver >> 4) == 4 ? 0x0800 : (ver >> 4) == 6 ? 0x86dd : 0;
+    } else {
+        __u8 ethernet_type[2];
+        offset = 14;
+        if (read_packet(skb, 12, ethernet_type, sizeof(ethernet_type)))
             return -1;
         type = read_be16(ethernet_type);
-        offset += 4;
+        for (int i = 0; i < 2; ++i) {
+            if (type != 0x8100 && type != 0x88a8)
+                break;
+            if (read_packet(skb, offset + 2, ethernet_type, sizeof(ethernet_type)))
+                return -1;
+            type = read_be16(ethernet_type);
+            offset += 4;
+        }
     }
     if (type == 0x0800) {
         const __u8 *header = ip_header(skb, offset, scratch, 20);
@@ -273,13 +284,13 @@ static __always_inline void wash_packet(struct __sk_buff *skb, __u32 offset,
 }
 
 /* Literal arguments specialize each entry point before the verifier sees it. */
-static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope, _Bool strict_wash)
+static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope, _Bool strict_wash, _Bool l3)
 {
     struct flow_key key = { .ifindex = scope };
     __u8 header[12];
     __u32 offset;
 
-    if (parse_packet(skb, &key, &offset, header)) {
+    if (parse_packet(skb, &key, &offset, header, l3)) {
         count(fpe_parser_skip);
         return TC_ACT_UNSPEC;
     }
@@ -324,37 +335,49 @@ static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope, _Bool
 SEC("classifier")
 int fpe_mark(struct __sk_buff *skb)
 {
-    return mark_packet(skb, skb->ifindex, 0);
+    return mark_packet(skb, skb->ifindex, 0, 0);
 }
 
 SEC("classifier")
 int fpe_mark_lan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_LAN_SCOPE, 0);
+    return mark_packet(skb, FPE_LAN_SCOPE, 0, 0);
 }
 
 SEC("classifier")
 int fpe_mark_wan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_WAN_SCOPE, 0);
+    return mark_packet(skb, FPE_WAN_SCOPE, 0, 0);
+}
+
+SEC("classifier")
+int fpe_mark_wan_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_WAN_SCOPE, 0, 1);
 }
 
 SEC("classifier")
 int fpe_wash(struct __sk_buff *skb)
 {
-    return mark_packet(skb, skb->ifindex, 1);
+    return mark_packet(skb, skb->ifindex, 1, 0);
 }
 
 SEC("classifier")
 int fpe_wash_lan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_LAN_SCOPE, 1);
+    return mark_packet(skb, FPE_LAN_SCOPE, 1, 0);
 }
 
 SEC("classifier")
 int fpe_wash_wan(struct __sk_buff *skb)
 {
-    return mark_packet(skb, FPE_WAN_SCOPE, 1);
+    return mark_packet(skb, FPE_WAN_SCOPE, 1, 0);
+}
+
+SEC("classifier")
+int fpe_wash_wan_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_WAN_SCOPE, 1, 1);
 }
 
 char fpe_license[] SEC("license") = "GPL";

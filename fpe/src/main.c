@@ -1489,7 +1489,8 @@ int main(int argc, char **argv)
         result = EXIT_SUCCESS;
         goto done;
     }
-    enforcer = enforcer_open_tc(bpf_object, wan, &interfaces, tc_download, flow_limit, mark_ttl, true);
+    bool require_all = interfaces.wan_count <= 1 && interfaces.upload_count <= 1;
+    enforcer = enforcer_open_tc(bpf_object, wan, &interfaces, tc_download, flow_limit, mark_ttl, require_all);
     if (!enforcer)
         goto done;
     live.early_active = early.active;

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
 'require view';
+'require rpc';
+'require ui';
 'require fpe.workspace as workspace';
 'require fpe.provider as provider';
 'require fpe.preferences as preferences';
 'require fpe.evidence as evidence';
 'require fpe.cake as cake';
 'require poll';
+
+const getSettings = rpc.declare({ object: 'luci.fpe', method: 'settings' });
+const saveSettings = rpc.declare({ object: 'luci.fpe', method: 'save_settings', params: ['component', 'values'] });
+const serviceAction = rpc.declare({ object: 'luci.fpe', method: 'service', params: ['name', 'action'] });
 
 function str(v) {
     return v == null ? '' : String(v);
@@ -280,12 +286,15 @@ return view.extend({
             location.replace(workspace.ruleUrl(tab==='overview'?'settings':tab));
             return new Promise(()=>{});
         }
-        return Promise.all([preferences.load(), provider.lanPrefixes(), workspace.loadRules()])
-            .then(([,autoPrefixes]) => autoPrefixes);
+        return Promise.all([preferences.load(), provider.lanPrefixes(), workspace.loadRules(), getSettings().catch(() => null)])
+            .then(([,autoPrefixes,,initialSettings]) => ({ autoPrefixes, initialSettings }));
     },
 
-    render:function(autoPrefixes) {
+    render:function(loaded) {
+        const autoPrefixes = typeof loaded === 'string' ? loaded : (loaded?.autoPrefixes ?? '');
+        const initialSettings = loaded && typeof loaded === 'object' ? loaded.initialSettings : null;
         var data = {};
+        var onboardingCard = null;
         var saved = workspace.readRules();
         const prefs = preferences.read('live');
         const focus = new URLSearchParams(location.search);
@@ -1775,6 +1784,8 @@ return view.extend({
 
         function redraw() {
             nativeNotice.hidden = false;
+            if (hasData && data.agent_connected && onboardingCard)
+                onboardingCard.hidden = true;
             var allRows = data.flows || [];
             var rows = allRows;
             var cols = activeColumns();
@@ -2109,11 +2120,92 @@ return view.extend({
                 showDetails(JSON.parse(sample));
             }
         } catch {}
+        onboardingCard = (() => {
+            const svc = initialSettings?.state?.fpe;
+            const fpe = initialSettings?.config?.fpe;
+            if (!svc?.installed || svc.running || !fpe)
+                return E('div', { hidden: true });
+            const savedLan = Array.isArray(fpe.tc_upload) ? fpe.tc_upload : [];
+            const savedWan = Array.isArray(fpe.tc_wan) && fpe.tc_wan.length ? fpe.tc_wan : (fpe.wan ? [fpe.wan] : []);
+            const fresh = fpe.enabled !== '1' && !savedLan.length && !savedWan.length;
+            const suggested = fpe.suggested_interfaces || { lan: [], wan: [] };
+            const canAutoSetup = fresh && svc.tc_interfaces && !fpe.tc_download && suggested.lan?.length > 0 && suggested.wan?.length > 0;
+            const canQuickStart = fpe.enabled === '1' && (savedLan.length > 0 || savedWan.length > 0);
+            const settingsLink = E('a', { href: workspace.ruleUrl('settings'), class: 'cbi-button' + (canAutoSetup || canQuickStart ? '' : ' cbi-button-apply') },
+                canAutoSetup ? 'Change in Settings' : 'Open Settings');
+            const actions = [];
+            let title = 'Finish FPE setup';
+            let summary = 'Select your LAN and WAN interfaces in Settings to start classifying traffic.';
+            if (canAutoSetup) {
+                title = 'Flow Policy Engine is ready to start';
+                summary = 'Detected LAN: ' + suggested.lan.join(', ') + ' · WAN: ' + suggested.wan.join(', ') + '. Starter policy is loaded.';
+                const startBtn = button('Enable & Start FPE', 'cbi-button-apply');
+                startBtn.addEventListener('click', async () => {
+                    startBtn.disabled = true;
+                    try {
+                        const values = {
+                            enabled: '1',
+                            wan: suggested.wan[0],
+                            tc_upload: suggested.lan,
+                            tc_wan: suggested.wan,
+                            zone: fpe.zone || '0',
+                            retention: fpe.retention ?? '1',
+                            retention_seconds: fpe.retention_seconds || '15',
+                            ...(svc.limits ? { flow_limit: fpe.flow_limit || '8192', mark_ttl: fpe.mark_ttl || '300' } : {})
+                        };
+                        const saved = await saveSettings('fpe', values);
+                        if (!saved || saved.error)
+                            throw Error(saved?.error || 'Could not save FPE settings.');
+                        await serviceAction('fpe', 'enable');
+                        const started = await serviceAction('fpe', 'start');
+                        if (!started || started.error)
+                            throw Error(started?.error || 'Could not start FPE.');
+                        onboardingCard.hidden = true;
+                        ui?.addNotification?.(null, E('p', {}, 'FPE enabled and started.'), 'info');
+                        refresh(true, 'refresh');
+                    } catch (err) {
+                        ui?.addNotification?.(null, E('p', {}, err.message || String(err)), 'error');
+                        startBtn.disabled = false;
+                    }
+                });
+                actions.push(startBtn);
+            } else if (canQuickStart) {
+                title = 'Flow Policy Engine is stopped';
+                summary = 'Start FPE to classify live traffic and apply your rules.';
+                const startBtn = button('Start FPE', 'cbi-button-apply');
+                startBtn.addEventListener('click', async () => {
+                    startBtn.disabled = true;
+                    try {
+                        const started = await serviceAction('fpe', 'start');
+                        if (!started || started.error)
+                            throw Error(started?.error || 'Could not start FPE.');
+                        onboardingCard.hidden = true;
+                        ui?.addNotification?.(null, E('p', {}, 'FPE started.'), 'info');
+                        refresh(true, 'refresh');
+                    } catch (err) {
+                        ui?.addNotification?.(null, E('p', {}, err.message || String(err)), 'error');
+                        startBtn.disabled = false;
+                    }
+                });
+                actions.push(startBtn);
+            }
+            actions.push(settingsLink);
+            return E('section', { class: 'fpe-hero-card fpe-card', 'aria-label': 'FPE setup' }, [
+                E('div', { class: 'fpe-hero-top' }, [
+                    E('div', {}, [
+                        text('h3', title),
+                        text('p', summary, { class: 'af-sub' })
+                    ]),
+                    toolrow(actions)
+                ])
+            ]);
+        })();
         const root = E('div',{'class':'afe fpe-ui'},[
             E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=38')}),
             css,
             text('h2','Live Flows'),
             liveNav,
+            onboardingCard,
             deviceBar,
             kpiStrip,
             status,error,recentWarning,nativeNotice,

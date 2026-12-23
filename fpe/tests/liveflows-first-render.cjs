@@ -170,7 +170,7 @@ function mount(modules) {
     }
     const evidence = projection ? read('fpe/evidence', {baseclass, E, rpc, poll:{add:()=>{}}}) :
         {render:()=>E('button',{type:'button',click:()=>{ fixture.evidence = true; }},'Evidence control')};
-    const view = read('view/fpe/liveflows', {view:baseclass, E, L, provider, preferences,
+    const view = read('view/fpe/liveflows', {view:baseclass, E, L, rpc, ui:{addNotification:()=>{}}, provider, preferences,
         workspace:{ruleUrl:()=>'/fixture', loadRules:async()=>[], readRules:()=>[],
             navigation:()=>E('nav',{},[E('a',{'data-flow-page':'device'})]), compose:()=>E('div')},
         evidence,

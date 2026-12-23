@@ -168,7 +168,8 @@ function markingInterfaces(uci, config) {
         if (!tcDevice(device))
             return;
         const kind = tcDeviceType(device);
-        if (!kind || kind == '1')
+        const allowed = role == 'wan' ? (!kind || kind == '1' || kind == '512' || kind == '65534') : (!kind || kind == '1');
+        if (allowed)
             groups[role][device] ??= describe(device, network);
     };
 
@@ -219,17 +220,44 @@ function markingInterfaces(uci, config) {
     }
     const unassigned = [];
     for (let device in sort(fs.lsdir('/sys/class/net') ?? [])) {
-        if (tcDevice(device) && !groups.lan[device] && !groups.wan[device] && tcDeviceType(device) == '1')
+        if (!tcDevice(device) || groups.lan[device] || groups.wan[device])
+            continue;
+        const kind = tcDeviceType(device);
+        if (kind == '1')
             push(unassigned, describe(device, ''));
+        else if (kind == '512' || kind == '65534')
+            groups.wan[device] = describe(device, '');
     }
     return { lan: map(keys(groups.lan), key => groups.lan[key]), wan: map(keys(groups.wan), key => groups.wan[key]), unassigned };
+}
+
+function suggestedInterfaces(marking) {
+    if (!marking)
+        return { lan: [], wan: [] };
+    const presentTop = items => filter(items ?? [], item => !item.master && !!fs.stat('/sys/class/net/' + item.name));
+    const lanTop = presentTop(marking.lan);
+    const lanBridge = filter(lanTop, item => !!fs.stat('/sys/class/net/' + item.name + '/bridge'))[0];
+    const lan = lanBridge ? [lanBridge.name] : (length(lanTop) ? [lanTop[0].name] : []);
+    const wanPresent = filter(presentTop(marking.wan), item => index(lan, item.name) < 0);
+    const namedWan = filter(wanPresent, item => !!item.network);
+    const wanPool = length(namedWan) ? namedWan : wanPresent;
+    const pppNetworks = {};
+    for (let item in wanPool)
+        if (item.network && tcDeviceType(item.name) == '512')
+            pppNetworks[item.network] = true;
+    const wanFiltered = filter(wanPool, item => !(item.network && pppNetworks[item.network] && tcDeviceType(item.name) != '512'));
+    const wan = slice(map(wanFiltered, item => item.name), 0, 8);
+    return { lan, wan };
 }
 
 function captureInterfaces(uci, selected) {
     // Reuse network discovery, without borrowing saved writer roles or writer attachment limits.
     const options = markingInterfaces(uci, { tc_upload: [], tc_wan: [], tc_download: 'capture' });
     for (let role in ['lan', 'wan', 'unassigned'])
-        options[role] = map(options[role], device => ({ ...device,
+        options[role] = map(filter(options[role], device => {
+            const kind = tcDeviceType(device.name);
+            return !kind || kind == '1';
+        }), device => ({ ...device,
             present: !!fs.stat('/sys/class/net/' + device.name),
             bridge: !!fs.stat('/sys/class/net/' + device.name + '/bridge') }));
     const lanBridge = filter(options.lan, device => device.bridge && device.present)[0]?.name;
@@ -456,6 +484,7 @@ function getSettings() {
         config.fpe.tc_wan = interfaceList(uci.get('fpe', 'main', 'tc_wan'));
         config.fpe.tc_download = uci.get('fpe', 'main', 'tc_download') ?? '';
         config.fpe.marking_interfaces = markingInterfaces(uci, config.fpe);
+        config.fpe.suggested_interfaces = suggestedInterfaces(config.fpe.marking_interfaces);
     }
     state.fpe.runtime = runtimeSettings(uci, state.fpe, config.fpe.backend);
     // Reuse capture discovery. This placeholder never changes a saved selection.
@@ -748,7 +777,8 @@ function saveSettings(args) {
         return { error: 'Invalid service setting.' };
     if (v.retention != null && v.retention != '0' && v.retention != '1')
         return { error: 'Invalid follow-up inheritance setting.' };
-    if ((!interfaceName(v.wan) && (v.wan != '' || v.enabled == '1')) || !numberInRange(v.zone, 0, 65535))
+    const wan = ((v.wan == null || v.wan == '') && type(v.tc_wan) == 'array' && length(v.tc_wan) > 0) ? v.tc_wan[0] : v.wan;
+    if ((!interfaceName(wan) && (wan != '' || v.enabled == '1')) || !numberInRange(v.zone, 0, 65535))
         return { error: 'Check the WAN interface and conntrack zone.' };
     const uci = cursor();
     const backend = uci.get('fpe', 'main', 'backend') ?? 'tc-bpf';
@@ -762,14 +792,14 @@ function saveSettings(args) {
             !length(v.tc_upload) || !length(v.tc_wan) || length(v.tc_upload) > 8 || length(v.tc_wan) > 8)
             return { error: 'Select one to eight LAN interfaces and one to eight WAN interfaces.' };
         const available = markingInterfaces(uci, {
-            wan: v.wan, tc_upload: interfaceList(uci.get('fpe', 'main', 'tc_upload')),
+            wan, tc_upload: interfaceList(uci.get('fpe', 'main', 'tc_upload')),
             tc_wan: interfaceList(uci.get('fpe', 'main', 'tc_wan'))
         });
         const selected = [...v.tc_upload, ...v.tc_wan], seen = {};
         for (let role in ['lan', 'wan']) {
             for (let device in (role == 'lan' ? v.tc_upload : v.tc_wan)) {
                 const item = filter([...available[role], ...available.unassigned], option => option.name == device)[0];
-                if (!item || seen[device] || (role == 'lan' && device == v.wan))
+                if (!item || seen[device] || (role == 'lan' && device == wan))
                     return { error: 'Choose distinct interfaces for LAN and WAN marking.' };
                 if (item.master && index(selected, item.master) >= 0)
                     return { error: 'Select a bridge or its ports to avoid marking the same packet twice.' };
@@ -794,10 +824,15 @@ function saveSettings(args) {
     }
     const candidate = { dpi_source: 'native' };
     for (let key in supported)
-        candidate[key] = numericLimits[key] ? sprintf('%d', int(v[key], 10)) : v[key];
+        candidate[key] = key == 'wan' ? wan : (numericLimits[key] ? sprintf('%d', int(v[key], 10)) : v[key]);
     if (saveHooks) {
         candidate.tc_upload = v.tc_upload;
         candidate.tc_wan = v.tc_wan;
+        if (!uci.get('fpe', 'main', 'native_capture')) {
+            candidate.native_capture = v.tc_upload[0];
+            if (!uci.get('fpe', 'main', 'native_capture_side'))
+                candidate.native_capture_side = 'lan';
+        }
     }
     return applyRuntimeSettings(candidate);
 }

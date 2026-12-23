@@ -114,6 +114,11 @@ endef
 
 define Package/fpe/postinst
 #!/bin/sh
+if [ ! -e "$${IPKG_INSTROOT:-}/etc/fpe/policy.json" ] && [ -f "$${IPKG_INSTROOT:-}/usr/share/fpe/default-starter.json" ]; then
+	mkdir -p -m 0755 "$${IPKG_INSTROOT:-}/etc/fpe"
+	cp "$${IPKG_INSTROOT:-}/usr/share/fpe/default-starter.json" "$${IPKG_INSTROOT:-}/etc/fpe/policy.json"
+	chmod 0644 "$${IPKG_INSTROOT:-}/etc/fpe/policy.json"
+fi
 if [ "$${PKG_UPGRADE:-0}" != 1 ] && [ -z "$${IPKG_INSTROOT:-}" ]; then
 	/etc/init.d/fpe disable
 fi

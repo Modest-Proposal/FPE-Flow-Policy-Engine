@@ -85,7 +85,7 @@ static int parse(const __u8 *options, size_t count, __u8 protocol, __u8 length_f
     packet[54 + 8 * count + 1] = 53;
     packet[54 + 8 * count + 3] = 80;
 
-    int result = parse_packet(&skb, &key, &network_offset, header);
+    int result = parse_packet(&skb, &key, &network_offset, header, 0);
     if (!result) {
         const __u8 ports[] = {0, 53, 0, 80};
         assert(key.family == 6 && key.protocol == protocol && network_offset == 14);
@@ -179,10 +179,10 @@ int main(void)
     struct flow_key key = {};
     __u8 header[12];
     __u32 offset;
-    assert(!parse_packet(&vlan, &key, &offset, header));
+    assert(!parse_packet(&vlan, &key, &offset, header, 0));
     assert(offset == 22 && key.family == 4 && key.ports[1] == 53 && key.ports[3] == 80);
     packet[28] = 0x20;
-    assert(parse_packet(&vlan, &key, &offset, header));
+    assert(parse_packet(&vlan, &key, &offset, header, 0));
 
     assert(!parse(NULL, 0, IPPROTO_UDP, 0, 20, 0));
     assert(!parse(destination, 1, IPPROTO_UDP, 0, 28, 0));
