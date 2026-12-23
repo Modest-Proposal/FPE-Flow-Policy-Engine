@@ -91,7 +91,7 @@ A ready-to-import 6-rule v2 starter policy is included at [examples/starter-poli
 
 ### Walkthrough: Importing the Starter Policy in LuCI
 1. Open [examples/starter-policy.json](examples/starter-policy.json), click **Raw**, and save the file to your computer as `starter-policy.json`.
-2. In OpenWrt LuCI, go to **Services → Flow Policy Engine** and click **Rules** in the top navigation bar.
+2. In OpenWrt LuCI, go to **Network → Flow Policy Engine** and click **Rules** in the top navigation bar.
 3. In the top-right navigation bar, switch the interface mode from **Basic** to **Advanced** (policy import/export lives in Advanced mode).
 4. Scroll down to the **Policy management & status** card. *(Optional: click **Export saved rules** first to back up any existing rules.)*
 5. Under **Import and replace policy**, select your downloaded `starter-policy.json` file and confirm the prompt (*"Replace all saved router rules with this policy and apply it?"*).
@@ -201,7 +201,7 @@ FPE is actively developed in a private repository using an AI-assisted ("vibe-co
 
 Constructive bug reports (with logs/repro steps), hardware compatibility reports, and feature requests are welcome in GitHub Issues. Non-constructive criticism or drive-by complaints about development style will be closed without engagement.
 
-### Install on OpenWrt 25.12+ (`aarch64_generic`)
+### Install on OpenWrt 25.12+ (`aarch64_generic` & `x86_64`)
 
 Install from the signed `apk` v3 package feed (no `--allow-untrusted`, preserved across `sysupgrade`):
 

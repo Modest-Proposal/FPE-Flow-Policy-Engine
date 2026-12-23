@@ -18,7 +18,7 @@ define Package/luci-app-fpe
   TITLE:=LuCI support for Flow Policy Engine
   DEPENDS:=+luci-base +ucode +ucode-mod-fs +ucode-mod-socket +ucode-mod-uci +flock
   # Minimum compatible fpe engine IPC/schema version (only bump on breaking IPC changes).
-  EXTRA_DEPENDS:=fpe (>=0.2.2-r1)
+  EXTRA_DEPENDS:=fpe (>=0.2.4-r1)
   PKGARCH:=all
 endef
 
