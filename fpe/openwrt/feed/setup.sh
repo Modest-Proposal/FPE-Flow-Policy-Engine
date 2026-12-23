@@ -57,7 +57,16 @@ if [ -z "$BRANCH" ]; then
 	exit 1
 fi
 
-ARCH=$(apk --print-arch)
+ARCH="${FPE_OPENWRT_ARCH:-}"
+if [ -z "$ARCH" ] && [ -r /etc/apk/arch ]; then
+	ARCH=$(head -n 1 /etc/apk/arch | tr -d ' \t\r\n')
+fi
+if [ -z "$ARCH" ] && [ -r /etc/os-release ]; then
+	ARCH=$(sed -n 's/^OPENWRT_ARCH=["'\'']*\([^"'\'']*\)["'\'']*$/\1/p' /etc/os-release | head -n 1)
+fi
+if [ -z "$ARCH" ]; then
+	ARCH=$(apk --print-arch)
+fi
 FEED_URL="${BASE}/openwrt-${BRANCH}/${ARCH}/packages.adb"
 KEY_URL="${BASE}/fpe-feed.pem"
 

@@ -23,7 +23,7 @@
 
   <h2>Manual Setup</h2>
   <pre><code>uclient-fetch -O /etc/apk/keys/fpe-feed.pem {{FEED_BASE}}/fpe-feed.pem
-echo "{{FEED_BASE}}/openwrt-25.12/$(apk --print-arch)/packages.adb" &gt; /etc/apk/repositories.d/fpe.list
+echo "{{FEED_BASE}}/openwrt-25.12/$(cat /etc/apk/arch)/packages.adb" &gt; /etc/apk/repositories.d/fpe.list
 apk update &amp;&amp; apk add fpe luci-app-fpe</code></pre>
 
   <p>Source code, documentation, and release checksums: <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine">Modest-Proposal/FPE-Flow-Policy-Engine</a>.</p>
