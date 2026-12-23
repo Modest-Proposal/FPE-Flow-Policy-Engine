@@ -4,7 +4,7 @@ PKG_NAME:=luci-app-fpe
 # Versioned independently from the core fpe engine package.
 # Keep PKG_VERSION aligned for public releases; bump PKG_RELEASE independently
 # on UI-only builds without rebuilding fpe.
-PKG_VERSION:=0.2.3
+PKG_VERSION:=0.2.4
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE

@@ -165,6 +165,8 @@ function runtimePanel(runtime, refresh) {
 	]);
 	const strictWash = input('checkbox');
 	strictWash.checked = configured.strict_wash === '1';
+	const dscpMirror = input('checkbox');
+	dscpMirror.checked = configured.dscp_mirror !== '0';
 	const earlyMarking = input('checkbox');
 	earlyMarking.checked = configured.early_marking === '1';
 	const earlyMarkingField = E('div', { class: 'fpe-settings-field' }, [
@@ -200,7 +202,9 @@ function runtimePanel(runtime, refresh) {
 				label(_('Conntrack admission mode'), conntrackMode, conntrackHint),
 				earlyMarkingField,
 				label(_('Wash unregistered DSCP marks (Strict FPE registry)'), strictWash,
-					_('Clear unregistered marks to CS0 before shaping in both directions. Active Observe rules are exclusions. Keep SQM/CAKE wash off. When disabled, FPE loads a marker with no wash checks.'))]),
+					_('Clear unregistered marks to CS0 before shaping in both directions. Active Observe rules are exclusions. Keep SQM/CAKE wash off. When disabled, FPE loads a marker with no wash checks.')),
+				label(_('Mirror external DSCP marks'), dscpMirror,
+					_('Automatically mirror non-zero external DSCP marks (e.g. inbound CS4 on unmatched or guessed flows) onto CS0 packets in the opposite direction so CAKE shapes both directions. Overridden when Strict DSCP wash is enabled.'))]),
 			E('p', { class: 'fpe-annotation' }, profile ?
 				_('Native DPI profile: %s').format(profile) : _('Native DPI uses the built-in profile defaults.'))
 		]),
@@ -231,6 +235,7 @@ function runtimePanel(runtime, refresh) {
 			native_capture_side: side.value,
 			native_conntrack_mode: conntrackMode.value,
 			strict_wash: strictWash.checked ? '1' : '0',
+			dscp_mirror: dscpMirror.checked ? '1' : '0',
 			early_marking: earlyMarking.checked ? '1' : '0',
 			native_workers: workers.value,
 			native_writer_cpus: writer.value.trim(),
@@ -269,11 +274,13 @@ function runtimePanel(runtime, refresh) {
 		ringRetire.disabled = !multiWorker;
 		for (const [index, owner] of owners.entries())
 			owner.field.hidden = !multiWorker || index >= workerTotal();
+		dscpMirror.disabled = strictWash.checked;
 		recentFlows.disabled = !query.checked;
 		recentTtl.disabled = !query.checked || Number(recentFlows.value || '0') === 0;
 		save.disabled = applying || !supported || !canUseNative || workerTotal() > (parallel ? 8 : 1);
 	}
 	workers.addEventListener('change', sync);
+	strictWash.addEventListener('change', sync);
 	query.addEventListener('change', sync);
 	recentFlows.addEventListener('input', sync);
 	sync();
@@ -346,6 +353,8 @@ function runtimePanel(runtime, refresh) {
 		...markingEntries(),
 		...(runtime.marking?.strict_wash == null ? [] : [kv(_('Strict DSCP wash'), runtime.marking.strict_wash ?
 			_('Active') : _('Off'))]),
+		...(runtime.marking?.dscp_mirror == null ? [] : [kv(_('DSCP mirror mode'), runtime.marking.dscp_mirror ?
+			_('Active') : (runtime.marking?.strict_wash ? _('Overridden by Strict wash') : _('Off')))]),
 		...(mode ? [kv(_('Conntrack admission'), _('%s configured · %s effective%s').format(
 			savedConntrackMode || _('default'), mode, conntrackStateNote))] : []),
 		...('btf_vmlinux' in effective ? [
@@ -877,6 +886,7 @@ return view.extend({
 				const states = {attached: _('Attached'), missing: _('Device missing'), failed: _('Attach failed')};
 				const packetLabels = {
 					washed: _('Washed to CS0 (unregistered)'),
+					mirrored: _('Mirrored external DSCP'),
 					rewritten: _('Rewritten'), unchanged: _('Already correct'), preserved: _('Protected DSCP'),
 					map_misses: _('No matching decision'), expired: _('Expired decision'), observed: _('Observe only'),
 					parser_skips: _('Parser skips, including non-IP and unsupported packets'),
@@ -892,7 +902,7 @@ return view.extend({
 					tc.packets ? E('div', {}, [
 						E('p', {}, _('Totals across all hooks since FPE started. One grouped buffer can represent multiple packets.')),
 						E('ul', {}, Object.entries(packetLabels).map(([key, label]) =>
-							E('li', {}, _('%s · %s').format(label, String(tc.packets[key])))))
+							E('li', {}, _('%s · %s').format(label, String(tc.packets[key] ?? 0)))))
 					]) : E('p', {}, _('Packet counters unavailable.'))
 				);
 			} catch (err) {

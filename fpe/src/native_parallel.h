@@ -12,7 +12,7 @@ struct native_flow_key;
 struct native_evidence;
 struct json_object;
 typedef int (*native_parallel_apply)(void *, const struct conntrack_result *,
-                                     enum enforcement_event, const struct rule *);
+                                     enum enforcement_event, const struct rule *, uint8_t);
 
 int native_parallel_check(const char *selector);
 struct native_parallel *native_parallel_start(const char *device, const char *selector,

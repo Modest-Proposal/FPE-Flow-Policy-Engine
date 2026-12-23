@@ -308,10 +308,15 @@ static int find_connection(struct conntrack *tracker, const struct flow_tuple *t
 
 static const char *submit_verdict(struct enforcer *enforcer, const struct conntrack_result *connection,
                                   enum enforcement_event event, const struct rule *rule,
-                                  struct counters *counts, int *outcome)
+                                  uint8_t mirror_dscp, struct counters *counts, int *outcome)
 {
     struct policy_verdict verdict = policy_verdict_for(rule);
-    if (rule && rule->observe && event == classification)
+    if (event == classification_mirror) {
+        verdict.mark = true;
+        verdict.dscp = mirror_dscp;
+        verdict.preserve = ~UINT64_C(1);
+        verdict.retain = false;
+    } else if (rule && rule->observe && event == classification)
         event = classification_observe;
     int result = enforcer_apply(enforcer, connection, event,
         verdict.mark, verdict.dscp, verdict.preserve, verdict.retain, verdict.retain_seconds);
@@ -331,14 +336,14 @@ static const char *submit_verdict(struct enforcer *enforcer, const struct conntr
         ++counts->refreshed;
         return "refreshed";
     case 1:
-        if (!rule) {
+        if (!rule && event != classification_mirror) {
             ++counts->withdrawn;
             break;
         }
         ++counts->installed;
         return "installed";
     case 0:
-        if (rule) {
+        if (rule || event == classification_mirror) {
             ++counts->unchanged;
             return "unchanged";
         }
@@ -634,6 +639,7 @@ static struct json_object *applied_runtime(const struct live_capture *live, cons
     json_object_object_add(data, "conntrack_zone", json_object_new_int(zone));
     json_object_object_add(data, "mark_ttl_seconds", json_object_new_int(mark_ttl));
     json_object_object_add(data, "strict_wash", json_object_new_boolean(live->policy->strict_wash));
+    json_object_object_add(data, "dscp_mirror", json_object_new_boolean(live->policy->dscp_mirror));
     json_object_object_add(data, "retention_default", json_object_new_boolean(retention_enabled));
     json_object_object_add(data, "retention_seconds", json_object_new_int(retention_seconds));
     json_object_object_add(data, "policy_rule_count", json_object_new_int(live->policy->rule_count));
@@ -673,7 +679,7 @@ static enum native_dpi_admission live_admit(void *context, const struct flow_tup
         .policy_tuple = native_policy_tuple(tuple, &connection, live->wan),
     };
     if (!live->standard_conntrack && live->policy->legacy_retention)
-        submit_verdict(live->enforcer, &connection, new_flow, NULL, live->counts, NULL);
+        submit_verdict(live->enforcer, &connection, new_flow, NULL, 0, live->counts, NULL);
     return dpi_bind;
 }
 
@@ -689,6 +695,28 @@ static void live_lifecycle(void *context, uint64_t session_gen, const struct nat
 static int live_event(void *context, const struct native_dpi_event *event)
 {
     struct live_capture *live = context;
+    if (event->kind == dpi_mirror) {
+        if (!live->policy->dscp_mirror || !event->mirror_dscp || event->binding->last_verdict > 1)
+            return 0;
+        struct conntrack_result connection;
+        if (live->standard_conntrack) {
+            connection = live->decision_connection;
+        } else if (find_connection(live->tracker, &event->tuple, &connection, live->counts) != 1 ||
+                   !connection.confirmed || !conntrack_identity_matches(&event->binding->identity, &connection)) {
+            return 1;
+        }
+        int outcome = 0;
+        submit_verdict(live->enforcer, &connection, classification_mirror, NULL, event->mirror_dscp,
+                       live->counts, &outcome);
+        struct native_flow_decision *decision = event->decision;
+        if (decision) {
+            *decision = (struct native_flow_decision) {
+                .evaluated = true, .mirrored = true,
+                .requested_dscp = (int)event->mirror_dscp, .result = outcome,
+            };
+        }
+        return 0;
+    }
     if (event->kind != dpi_guessed && !native_dpi_evaluates(event->kind, event->protocol))
         return 0;
     const struct native_flow input = {
@@ -727,23 +755,33 @@ static int live_event(void *context, const struct native_dpi_event *event)
                                       rule_name, req_dscp, false, 0);
         return 0;
     }
+    const bool mirror_fallback = !rule && live->policy->dscp_mirror && event->mirror_dscp > 0;
+    const int final_dscp = mirror_fallback ? (int)event->mirror_dscp : req_dscp;
     const uint64_t submission = ev_gen ? ++live->submissions : 0;
     if (ev_gen) {
         enum native_evidence_eval ev_kind = rule ? (rule->observe ? evidence_eval_observe : evidence_eval_matched)
                                                  : evidence_eval_unmatched;
         native_evidence_emit_flow(live->evidence, ev_gen, 0, 0, event->flow_id, event,
                                   event->identity_state, native_retire_none,
-                                  event->observed_dscp, ev_kind, rule_name, req_dscp, true, submission);
+                                  event->observed_dscp, ev_kind, rule_name, final_dscp, true, submission);
     }
-    const enum enforcement_event verdict = event->kind == dpi_unknown && !rule ?
-        classification_unresolved : classification;
+    const enum enforcement_event verdict = mirror_fallback ? classification_mirror :
+        (event->kind == dpi_unknown && !rule ? classification_unresolved : classification);
     int outcome = 0;
-    submit_verdict(live->enforcer, &connection, verdict, rule, live->counts, &outcome);
-    if (decision)
+    submit_verdict(live->enforcer, &connection, verdict, rule,
+                   mirror_fallback ? event->mirror_dscp : 0, live->counts, &outcome);
+    if (!(event->kind == dpi_unknown && !rule))
+        event->binding->last_verdict = rule ? (unsigned)(rule - live->policy->rules) + 2 : 1;
+    if (decision) {
+        if (mirror_fallback) {
+            decision->mirrored = true;
+            decision->requested_dscp = (int)event->mirror_dscp;
+        }
         decision->result = outcome;
+    }
     if (ev_gen && submission)
-        native_evidence_emit_enforcement(live->evidence, ev_gen, 0, 0, submission, rule_name, req_dscp,
-                                         native_query_outcome(outcome, req_dscp));
+        native_evidence_emit_enforcement(live->evidence, ev_gen, 0, 0, submission, rule_name, final_dscp,
+                                         native_query_outcome(outcome, final_dscp));
     return 0;
 }
 
@@ -764,11 +802,11 @@ static void remove_native_status(const struct reader *reader)
 
 #ifdef FPE_NATIVE_PARALLEL
 static int apply_parallel(void *context, const struct conntrack_result *connection,
-                          enum enforcement_event event, const struct rule *rule)
+                          enum enforcement_event event, const struct rule *rule, uint8_t mirror_dscp)
 {
     struct live_capture *live = context;
     int outcome = 0;
-    submit_verdict(live->enforcer, connection, event, rule, live->counts, &outcome);
+    submit_verdict(live->enforcer, connection, event, rule, mirror_dscp, live->counts, &outcome);
     return outcome;
 }
 
@@ -974,6 +1012,8 @@ static struct json_object *restart_context(const struct policy *policy, const st
     /* Keep the pre-wash handoff signature when the option is off. */
     if (interfaces->strict_wash)
         json_object_array_add(settings, json_object_new_boolean(true));
+    if (interfaces->dscp_mirror && !interfaces->strict_wash)
+        json_object_array_add(settings, json_object_new_string("dscp_mirror"));
     for (unsigned i = 0; i < count; ++i) {
         unsigned index = devices[i] ? if_nametoindex(devices[i]) : 0;
         if (devices[i] && !index) {
@@ -992,6 +1032,7 @@ static int usage(const char *program, int status)
     fprintf(status == EXIT_SUCCESS ? stdout : stderr,
             "Usage: %s --native-capture DEVICE --native-capture-side lan|wan --policy FILE [--user NAME]\n"
             "       [--tc-strict-wash] (clear unregistered DSCP before shaping)\n"
+            "       [--tc-dscp-mirror] (mirror external DSCP onto opposite CS0 packets)\n"
             "       [--tc-early-object PATH] (optional IPv4/IPv6 header marking with stock fallback)\n"
             "       --conntrack-zone 0-65535 --wan-interface NAME --tc-bpf-object PATH\n"
             "       [--tc-upload-interface NAME ...] [--tc-wan-interface NAME ... | --tc-download-interface NAME]\n"
@@ -1033,7 +1074,7 @@ int main(int argc, char **argv)
     enum { capture_option = 256, capture_side_option, native_profile_option, native_flow_socket_option,
            native_evidence_dir_option, recent_flows_option, recent_ttl_option, check_native_option,
            worker_count_option, fanout_option, ring_blocks_option, ring_retire_ms_option,
-           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option, wash_option, user_option };
+           worker_cpus_option, writer_cpus_option, conntrack_mode_option, early_option, wash_option, mirror_option, user_option };
 #ifdef FPE_NATIVE_PARALLEL
     const char *fanout = NULL, *worker_cpus = NULL;
     unsigned ring_blocks = 0, ring_retire_ms = 0;
@@ -1068,6 +1109,7 @@ int main(int argc, char **argv)
         { "conntrack-zone", required_argument, NULL, 'z' },
         { "wan-interface", required_argument, NULL, 'w' },
         { "tc-strict-wash", no_argument, NULL, wash_option },
+        { "tc-dscp-mirror", no_argument, NULL, mirror_option },
         { "tc-early-object", required_argument, NULL, early_option },
         { "tc-bpf-object", required_argument, NULL, 'B' },
         { "tc-upload-interface", required_argument, NULL, 'U' },
@@ -1190,6 +1232,9 @@ int main(int argc, char **argv)
         case wash_option:
             interfaces.strict_wash = true;
             break;
+        case mirror_option:
+            interfaces.dscp_mirror = true;
+            break;
         case early_option:
             if (early_object || !*optarg)
                 return usage(argv[0], EXIT_FAILURE);
@@ -1245,7 +1290,7 @@ int main(int argc, char **argv)
     if (check_path) {
         if (capture_name || capture_side || native_profile_path || native_flow_socket ||
             native_evidence_dir || has_recent_flows || has_recent_ttl || check_native || workers || writer_cpus ||
-            conntrack_mode || policy_path || wan || zone >= 0 || has_limits || bpf_object || early_object || interfaces.strict_wash ||
+            conntrack_mode || policy_path || wan || zone >= 0 || has_limits || bpf_object || early_object || interfaces.strict_wash || interfaces.dscp_mirror ||
             tc_upload || tc_download || explicit_hooks || optind != argc
 #ifdef FPE_NATIVE_PARALLEL
             || fanout || ring_blocks || ring_retire_ms || worker_cpus
@@ -1283,6 +1328,7 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     policy.strict_wash = interfaces.strict_wash;
+    policy.dscp_mirror = interfaces.dscp_mirror && !interfaces.strict_wash;
     const char *retention = getenv("FPE_RETENTION");
     const bool retention_enabled = !retention || strcmp(retention, "0");
     const char *retention_secs_env = getenv("FPE_RETENTION_SECONDS");
@@ -1436,6 +1482,8 @@ int main(int argc, char **argv)
             native_dpi_standard_conntrack(live.dpi);
         if (live.header_rules)
             native_dpi_enable_header_rules(live.dpi);
+        if (policy.dscp_mirror)
+            native_dpi_enable_dscp_mirror(live.dpi);
         if (live.capture_mac)
             native_dpi_retain_mac(live.dpi);
         if (live.early_bypass)

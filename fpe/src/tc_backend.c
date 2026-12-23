@@ -33,7 +33,7 @@ struct tc_backend {
     const char *early_reason;
     int generation;
     unsigned early_count;
-    bool strict_wash;
+    bool strict_wash, dscp_mirror;
     int uplink, downlink, map, packet_map;
     unsigned int wan_index, upload_index, download_index;
     bool upload_ingress, download_egress;
@@ -243,15 +243,20 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
 
 /* Select the compiled variant before load, leaving no packet-time mode check. */
 static struct bpf_program *select_marker(struct tc_backend *backend, const char *normal,
-                                         const char *strict, bool needed)
+                                         const char *mirror, const char *strict, bool needed)
 {
     struct bpf_program *plain = bpf_object__find_program_by_name(backend->object, normal);
+    struct bpf_program *mir = bpf_object__find_program_by_name(backend->object, mirror);
     struct bpf_program *wash = bpf_object__find_program_by_name(backend->object, strict);
+    const bool use_wash = backend->strict_wash;
+    const bool use_mirror = !use_wash && backend->dscp_mirror && mir != NULL;
     if (plain)
-        bpf_program__set_autoload(plain, needed && !backend->strict_wash);
+        bpf_program__set_autoload(plain, needed && !use_wash && !use_mirror);
+    if (mir)
+        bpf_program__set_autoload(mir, needed && use_mirror);
     if (wash)
-        bpf_program__set_autoload(wash, needed && backend->strict_wash);
-    return backend->strict_wash ? wash : plain;
+        bpf_program__set_autoload(wash, needed && use_wash);
+    return use_wash ? wash : (use_mirror ? mir : plain);
 }
 
 static struct bpf_map *inspect_object(struct tc_backend *backend, const char *path)
@@ -263,10 +268,10 @@ static struct bpf_map *inspect_object(struct tc_backend *backend, const char *pa
         errno = error ? (int)-error : (errno ? errno : EINVAL);
         return NULL;
     }
-    backend->legacy = select_marker(backend, "fpe_mark", "fpe_wash", !backend->hook_count);
-    backend->lan_marker = select_marker(backend, "fpe_mark_lan", "fpe_wash_lan", backend->hook_count);
-    backend->wan_marker = select_marker(backend, "fpe_mark_wan", "fpe_wash_wan", backend->hook_count);
-    backend->wan_l3_marker = select_marker(backend, "fpe_mark_wan_l3", "fpe_wash_wan_l3", backend->hook_count);
+    backend->legacy = select_marker(backend, "fpe_mark", "fpe_mirror", "fpe_wash", !backend->hook_count);
+    backend->lan_marker = select_marker(backend, "fpe_mark_lan", "fpe_mirror_lan", "fpe_wash_lan", backend->hook_count);
+    backend->wan_marker = select_marker(backend, "fpe_mark_wan", "fpe_mirror_wan", "fpe_wash_wan", backend->hook_count);
+    backend->wan_l3_marker = select_marker(backend, "fpe_mark_wan_l3", "fpe_mirror_wan_l3", "fpe_wash_wan_l3", backend->hook_count);
     struct bpf_map *map = bpf_object__find_map_by_name(backend->object, "decisions");
     if (!map || (backend->hook_count ? (!backend->lan_marker || !backend->wan_marker || !backend->wan_l3_marker) : !backend->legacy) ||
         bpf_map__key_size(map) != sizeof(struct flow_key) ||
@@ -291,7 +296,10 @@ static const char *early_gate(const struct tc_backend *backend, const struct tc_
 int tc_backend_check(const char *path, const char *wan, const struct tc_interfaces *interfaces,
                      const char *download)
 {
-    struct tc_backend backend = { .strict_wash = interfaces->strict_wash };
+    struct tc_backend backend = {
+        .strict_wash = interfaces->strict_wash,
+        .dscp_mirror = interfaces->dscp_mirror && !interfaces->strict_wash,
+    };
     bool require_all = interfaces->wan_count <= 1 && interfaces->upload_count <= 1;
     if (!configure_hooks(&backend, wan, interfaces, download, require_all)) {
         fputs("Invalid or missing native TC BPF interface assignment\n", stderr);
@@ -355,12 +363,12 @@ static const char *try_early(struct tc_backend *backend, struct tc_early *early,
     struct early_table table;
     if (early_compile(early->policy, early->capture_mac, &table))
         return "compile_failed";
-    if (!table.count)
+    if (!table.count && !backend->dscp_mirror)
         return "no_eligible_rules";
     if (load_marker(backend, early->object, capacity))
         return "load_failed";
     backend->generation = bpf_object__find_map_fd_by_name(backend->object, "early_active");
-    if (publish(backend, &table))
+    if (table.count && publish(backend, &table))
         return "publication_failed";
     return NULL;
 }
@@ -374,6 +382,7 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
     backend->uplink = backend->downlink = -1;
     backend->packet_map = -1;
     backend->strict_wash = interfaces->strict_wash;
+    backend->dscp_mirror = interfaces->dscp_mirror && !interfaces->strict_wash;
 
     int result;
     if (!configure_hooks(backend, wan, interfaces, download, require_all))
@@ -508,6 +517,7 @@ static struct json_object *packet_metrics(int map)
         [fpe_observed] = "observed", [fpe_marked] = "rewritten",
         [fpe_unchanged] = "unchanged", [fpe_write_error] = "rewrite_failures",
         [fpe_parser_skip] = "parser_skips", [fpe_preserved] = "preserved", [fpe_washed] = "washed",
+        [fpe_mirrored] = "mirrored",
     };
     if (map < 0)
         return NULL;
@@ -549,6 +559,7 @@ struct json_object *tc_backend_metrics(const struct tc_backend *backend, bool de
     }
     json_object_object_add(metrics, "marking_mode", json_object_new_string(backend->early_reason ? "stock" : "early"));
     json_object_object_add(metrics, "strict_wash", json_object_new_boolean(backend->strict_wash));
+    json_object_object_add(metrics, "dscp_mirror", json_object_new_boolean(backend->dscp_mirror));
     json_object_object_add(metrics, "early_rules", json_object_new_int(backend->early_count));
     if (backend->early_reason)
         json_object_object_add(metrics, "early_reason", json_object_new_string(backend->early_reason));
@@ -614,8 +625,12 @@ int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *
         errno = EOPNOTSUPP;
         return -1;
     }
+    const bool mirrored = (dscp & tc_mirror_flag) != 0;
+    const unsigned int raw_dscp = dscp & ~(unsigned int)tc_mirror_flag;
     struct decision decision = { .expires_ns = expires_ns, .connection_id = ct->id,
-                                 .observe = dscp == tc_observe, .dscp = dscp == tc_observe ? 0 : dscp,
+                                 .observe = raw_dscp == tc_observe,
+                                 .dscp = raw_dscp == tc_observe ? 0 : raw_dscp,
+                                 .mirrored = mirrored ? 1 : 0,
                                  .preserve = preserve };
     for (unsigned int i = 0; i < count; ++i) {
         int rc = expires_ns ? bpf_map_update_elem(backend->map, &keys[i], &decision, BPF_ANY)

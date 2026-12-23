@@ -321,6 +321,7 @@ static struct json_object *decision_object(const struct native_flow_decision *de
     if (object) {
         add_string(object, "rule", decision->rule);
         add_string(object, "action", decision->unresolved ? "unresolved" :
+                   decision->mirrored && !decision->rule ? "mirror" :
                    decision->requested_dscp >= 0 ? "mark" :
                    decision->rule ? "observe" : "no_match");
         json_object_object_add(object, "requested_dscp", decision->requested_dscp < 0 ? NULL :

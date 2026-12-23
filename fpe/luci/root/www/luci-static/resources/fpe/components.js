@@ -50,7 +50,9 @@ function versions() {
 			return;
 		}
 		for (const [component, label] of Object.entries(labels)) {
-			display.append(E('span', {}, [label, ' ', E('strong', {}, installed[component] || _('Unavailable'))]));
+			const raw = installed[component];
+			const ver = typeof raw === 'string' ? raw.replace(/-r1$/, '') : raw;
+			display.append(E('span', {}, [label, ' ', E('strong', {}, ver || _('Unavailable'))]));
 		}
 	});
 	return display;

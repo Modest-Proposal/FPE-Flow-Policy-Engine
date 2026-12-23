@@ -51,7 +51,7 @@ struct policy {
 #ifdef FPE_TEST_ORDERED
     bool ordered;
 #endif
-    bool retention, legacy_retention, strict_wash;
+    bool retention, legacy_retention, strict_wash, dscp_mirror;
     int rule_count, condition_count;
     struct rule rules[max_rules];
     struct condition conditions[max_conditions];

@@ -32,6 +32,7 @@ struct native_command {
     struct conntrack_identity identity;
     unsigned winner; /* Zero is no match, otherwise the immutable policy index plus one. */
     enum enforcement_event event;
+    uint8_t mirror_dscp;
     unsigned owner;
     uint64_t submission;
     uint64_t epoch;
@@ -216,10 +217,11 @@ static int enqueue_destroy(struct parallel_owner *owner, const struct conntrack_
 }
 
 static int publish(struct parallel_owner *owner, const struct native_dpi_binding *binding, enum enforcement_event event,
-                   unsigned winner, uint64_t submission, uint64_t evidence_gen)
+                   unsigned winner, uint8_t mirror_dscp, uint64_t submission, uint64_t evidence_gen)
 {
     const struct native_command command = {
         .identity = binding->identity, .winner = winner, .event = event,
+        .mirror_dscp = mirror_dscp,
         .owner = owner->index, .submission = submission, .epoch = owner->worker_epoch,
         .evidence_gen = evidence_gen,
     };
@@ -265,14 +267,14 @@ static enum native_dpi_admission admit(void *data, const struct flow_tuple *tupl
         .policy_tuple = native_policy_tuple(tuple, &ct, parallel->wan),
     };
     if (!parallel->standard_conntrack && parallel->policy->legacy_retention &&
-        publish(owner, binding, new_flow, 0, 0, 0))
+        publish(owner, binding, new_flow, 0, 0, 0, 0))
         return dpi_error;
     return dpi_bind;
 }
 
-static bool same_verdict(const struct rule *left, const struct rule *right, bool strict_wash)
+static bool same_verdict(const struct rule *left, const struct rule *right, bool observe_exempt)
 {
-    if (strict_wash && (left && left->observe) != (right && right->observe))
+    if (observe_exempt && (left && left->observe) != (right && right->observe))
         return false;
     const struct policy_verdict a = policy_verdict_for(left), b = policy_verdict_for(right);
     return a.mark == b.mark && (!a.mark || (a.dscp == b.dscp && a.preserve == b.preserve &&
@@ -301,12 +303,31 @@ static void observe_lifecycle(void *data, uint64_t session_gen, const struct nat
 
 static int classify(void *data, const struct native_dpi_event *event)
 {
-    if (event->kind != dpi_guessed && !native_dpi_evaluates(event->kind, event->protocol))
-        return 0;
     struct parallel_owner *owner = data;
     struct native_evidence *evidence = owner->parallel->evidence;
     const struct policy *policy = owner->parallel->policy;
     struct native_dpi_binding *binding = event->binding;
+    if (event->kind == dpi_mirror) {
+        if (!policy->dscp_mirror || !event->mirror_dscp || binding->last_verdict > 1)
+            return 0;
+        struct native_flow_decision *decision = event->decision;
+        const uint64_t ev_gen = event->evidence_gen;
+        const uint64_t submission = (decision || ev_gen) ? ++owner->submissions : 0;
+        if (decision) {
+            decision->evaluated = true;
+            decision->unresolved = false;
+            decision->mirrored = true;
+            decision->rule = NULL;
+            decision->requested_dscp = (int)event->mirror_dscp;
+            decision->submission = submission;
+        }
+        if (publish(owner, binding, classification_mirror, 0, event->mirror_dscp, submission, ev_gen))
+            return -1;
+        owner->changed++;
+        return 0;
+    }
+    if (event->kind != dpi_guessed && !native_dpi_evaluates(event->kind, event->protocol))
+        return 0;
     const struct native_flow input = {
         .tuple = binding->policy_tuple, .event = event, .wan_capture = owner->parallel->wan,
         .capture_interface = owner->parallel->device, .capture_mac = owner->parallel->capture_mac,
@@ -326,6 +347,7 @@ static int classify(void *data, const struct native_dpi_event *event)
     if (decision) {
         decision->evaluated = true;
         decision->unresolved = unresolved;
+        decision->mirrored = false;
         decision->rule = rule_name;
         decision->requested_dscp = req_dscp;
     }
@@ -341,8 +363,13 @@ static int classify(void *data, const struct native_dpi_event *event)
      * deadline can change even when the packet marking verdict stays the same. */
     const bool refresh_retention = event->kind == dpi_revision &&
         rule && !rule->observe && rule->retain && rule->retain_seconds;
-    if (binding->last_verdict && same_verdict(selected(policy, binding->last_verdict - 1), rule, policy->strict_wash) &&
+    if (binding->last_verdict && same_verdict(selected(policy, binding->last_verdict - 1), rule,
+                                              policy->strict_wash || policy->dscp_mirror) &&
         !refresh_retention) {
+        if (decision && !rule && policy->dscp_mirror && event->mirror_dscp > 0) {
+            decision->mirrored = true;
+            decision->requested_dscp = (int)event->mirror_dscp;
+        }
         if (ev_gen)
             native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
                                       event, event->identity_state, native_retire_none,
@@ -352,17 +379,26 @@ static int classify(void *data, const struct native_dpi_event *event)
     }
     const uint64_t submission = (decision || ev_gen) ? ++owner->submissions : 0;
     const bool unknown = event->kind == dpi_unknown && !rule;
+    const bool mirror_fallback = !rule && policy->dscp_mirror && event->mirror_dscp > 0;
+    const int final_dscp = mirror_fallback ? (int)event->mirror_dscp : req_dscp;
     if (ev_gen) {
         enum native_evidence_eval ev_kind = rule ? (rule->observe ? evidence_eval_observe : evidence_eval_matched)
                                                  : evidence_eval_unmatched;
         native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
                                   event, event->identity_state, native_retire_none,
-                                  event->observed_dscp, ev_kind, rule_name, req_dscp, true, submission);
+                                  event->observed_dscp, ev_kind, rule_name, final_dscp, true, submission);
     }
-    if (publish(owner, binding, unknown ? classification_unresolved : classification, winner, submission, ev_gen))
+    if (publish(owner, binding,
+                mirror_fallback ? classification_mirror : (unknown ? classification_unresolved : classification),
+                winner, mirror_fallback ? event->mirror_dscp : 0, submission, ev_gen))
         return -1;
-    if (decision)
+    if (decision) {
+        if (mirror_fallback) {
+            decision->mirrored = true;
+            decision->requested_dscp = (int)event->mirror_dscp;
+        }
         decision->submission = submission;
+    }
     /* A later definitive no-match must still be able to withdraw a restored mark. */
     if (!unknown)
         binding->last_verdict = winner + 1;
@@ -480,9 +516,12 @@ static int project_row(void *context, const struct native_flow_summary *flow)
     struct query_page *page = context;
     const unsigned submitted = flow->submitted_winner;
     const struct rule *rule = submitted ? selected(page->owner->parallel->policy, submitted - 1) : NULL;
+    const bool mirrored = submitted <= 1 && flow->decision->mirrored;
     const struct native_flow_decision decision = {
-        .evaluated = submitted != 0, .rule = rule ? rule->name : NULL,
-        .requested_dscp = rule && !rule->observe ? (int)rule->dscp : -1,
+        .evaluated = submitted != 0 || mirrored, .mirrored = mirrored,
+        .rule = rule ? rule->name : NULL,
+        .requested_dscp = mirrored ? flow->decision->requested_dscp :
+                          (rule && !rule->observe ? (int)rule->dscp : -1),
     };
     page->reply.submissions[json_object_array_length(page->rows)] = flow->decision->submission;
     if (page->projection)
@@ -768,6 +807,7 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
             .admit = admit, .notify = classify, .early_table = early_table,
             .context = owner, .retain_mac = capture_mac != NULL,
             .standard_conntrack = standard_conntrack, .header_rules = header_rules,
+            .dscp_mirror = policy->dscp_mirror,
             .control_fd = owner->destroys.wake_fd, .control = handle_destroy,
             .recovered = handle_recovered, .decisions = owner_decisions,
             .query_fd = owner->query[0], .query = queries ? handle_query : NULL,
@@ -818,7 +858,7 @@ static int drain_commands(struct native_parallel *parallel, native_parallel_appl
             if (!found || !ct.confirmed || !conntrack_identity_matches(&command.identity, &ct)) {
                 parallel->stale++;
             } else {
-                outcome = apply(context, &ct, command.event, selected(parallel->policy, command.winner));
+                outcome = apply(context, &ct, command.event, selected(parallel->policy, command.winner), command.mirror_dscp);
                 if (outcome == -1)
                     return -1;
             }
@@ -832,7 +872,8 @@ static int drain_commands(struct native_parallel *parallel, native_parallel_appl
             if (command.evidence_gen &&
                 command.evidence_gen == native_evidence_active_gen(parallel->evidence)) {
                 const struct rule *rule = selected(parallel->policy, command.winner);
-                const int req_dscp = rule && !rule->observe ? (int)rule->dscp : -1;
+                const int req_dscp = command.event == classification_mirror ? (int)command.mirror_dscp :
+                                     (rule && !rule->observe ? (int)rule->dscp : -1);
                 native_evidence_emit_enforcement(parallel->evidence, command.evidence_gen,
                                                  command.owner, command.epoch, command.submission,
                                                  rule ? rule->name : NULL, req_dscp,

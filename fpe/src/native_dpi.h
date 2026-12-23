@@ -6,13 +6,13 @@
 #include <stdatomic.h>
 #include <stddef.h>
 
-enum native_dpi_kind { dpi_detected, dpi_revision, dpi_guessed, dpi_unknown, dpi_end, dpi_idle };
+enum native_dpi_kind { dpi_detected, dpi_revision, dpi_guessed, dpi_unknown, dpi_end, dpi_idle, dpi_mirror };
 static inline const char *native_dpi_kind_name(enum native_dpi_kind kind)
 {
     static const char *const names[] = {
         [dpi_detected] = "detected", [dpi_revision] = "detection-update",
         [dpi_guessed] = "guessed", [dpi_unknown] = "not-detected",
-        [dpi_end] = "end", [dpi_idle] = "idle"
+        [dpi_end] = "end", [dpi_idle] = "idle", [dpi_mirror] = "mirrored"
     };
     return names[kind];
 }
@@ -28,7 +28,7 @@ static inline bool native_dpi_evaluates(enum native_dpi_kind kind, const char *p
 struct native_flow_decision {
     const char *rule;
     int requested_dscp, result;
-    bool evaluated, unresolved;
+    bool evaluated, unresolved, mirrored;
     uint64_t submission;
 };
 
@@ -58,6 +58,7 @@ struct native_dpi_event {
     uint64_t evidence_gen;
     uint64_t first, packets[2], bytes[2];
     uint8_t observed_dscp[2];
+    uint8_t mirror_dscp;
     bool observed_dscp_lifetime;
     enum native_identity_state identity_state;
     const char *protocol, *application, *category, *hostname;
@@ -172,6 +173,7 @@ int native_dpi_recent_selected(struct native_dpi *engine, const struct native_fl
 struct early_table;
 void native_dpi_standard_conntrack(struct native_dpi *engine);
 void native_dpi_enable_header_rules(struct native_dpi *engine);
+void native_dpi_enable_dscp_mirror(struct native_dpi *engine);
 void native_dpi_set_early_table(struct native_dpi *engine, const struct early_table *table);
 void native_dpi_retain_mac(struct native_dpi *engine);
 void native_dpi_enable_queries(struct native_dpi *engine);

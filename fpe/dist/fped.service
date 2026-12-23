@@ -17,6 +17,7 @@ ExecStartPre=/usr/sbin/fped --check-native \
   --native-conntrack-mode ${FPE_CONNTRACK_MODE:-standard} \
   --wan-interface ${FPE_WAN_IFACE:-eth0} \
   --conntrack-zone ${FPE_CONNTRACK_ZONE:-0} \
+  --tc-dscp-mirror \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o
 ExecStart=/usr/sbin/fped \
   --user fpe \
@@ -26,6 +27,7 @@ ExecStart=/usr/sbin/fped \
   --native-conntrack-mode ${FPE_CONNTRACK_MODE:-standard} \
   --wan-interface ${FPE_WAN_IFACE:-eth0} \
   --conntrack-zone ${FPE_CONNTRACK_ZONE:-0} \
+  --tc-dscp-mirror \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
   --native-flow-socket /run/fpe/flows.sock \
   --native-recent-flows 256

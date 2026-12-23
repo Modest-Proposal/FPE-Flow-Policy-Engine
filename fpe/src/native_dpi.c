@@ -50,6 +50,7 @@ struct flow {
     uint64_t query_id, last_seen;
     unsigned label_kind;
     uint8_t observed_dscp[2];
+    uint8_t mirrored_dscp;
     uint32_t observed_dscp_gen[2];
     struct native_flow_decision decision;
     uint8_t ethernet[2 * native_mac_bytes]; /* Keep both addresses until the first bind. */
@@ -134,7 +135,7 @@ struct native_dpi {
     unsigned long capacity_skips;
     struct native_dpi_intake intake;
     const struct early_table *early_table;
-    bool queries_enabled, retain_mac, standard_conntrack, header_rules;
+    bool queries_enabled, retain_mac, standard_conntrack, header_rules, dscp_mirror;
     /* Creation order is independent of both hash chains and expiry order. */
     uint64_t query_id, query_high_water;
     struct flow *query_head, *query_tail, *query_cursor;
@@ -497,6 +498,7 @@ static struct native_dpi_event flow_event_for(const struct native_dpi *engine, c
             flow_observed_dscp(engine, flow, 1, ev_gen),
         },
         .observed_dscp_lifetime = engine->queries_enabled,
+        .mirror_dscp = flow->mirrored_dscp,
         .identity_state = flow_identity_state_of(flow),
         .device_mac = flow->ethernet_present && flow->binding.bound ? flow->ethernet : NULL,
         .packets = { flow->packets[0], flow->packets[1] },
@@ -512,6 +514,7 @@ static struct native_dpi_event flow_event(const struct flow *flow)
         .connection_id = flow->binding.identity.id,
         .flow_id = flow->query_id,
         .observed_dscp = { flow->observed_dscp[0], flow->observed_dscp[1] },
+        .mirror_dscp = flow->mirrored_dscp,
         .identity_state = flow_identity_state_of(flow),
         .device_mac = flow->ethernet_present && flow->binding.bound ? flow->ethernet : NULL,
         .packets = { flow->packets[0], flow->packets[1] },
@@ -1158,13 +1161,17 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
         }
     }
     const uint64_t ev_gen = lifecycle_active_gen(engine);
+    uint8_t pkt_dscp = native_dscp_unavailable;
+    if (engine->queries_enabled || ev_gen || engine->dscp_mirror) {
+        pkt_dscp = packet.family == 4 ? (uint8_t)(packet.l3[1] >> 2) :
+            (uint8_t)((((packet.l3[0] & 0x0f) << 4) | (packet.l3[1] >> 4)) >> 2);
+    }
     if (engine->queries_enabled || ev_gen) {
         if (!flow->query_id)
             flow->query_id = ++engine->query_id;
         if (engine->queries_enabled && time > flow->last_seen)
             flow->last_seen = time;
-        flow->observed_dscp[direction] = packet.family == 4 ? (uint8_t)(packet.l3[1] >> 2) :
-            (uint8_t)((((packet.l3[0] & 0x0f) << 4) | (packet.l3[1] >> 4)) >> 2);
+        flow->observed_dscp[direction] = pkt_dscp;
         if (ev_gen)
             flow->observed_dscp_gen[direction] = (uint32_t)ev_gen;
     }
@@ -1178,6 +1185,24 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
             inspect(engine, reader, flow, &packet);
         else if (bypassed)
             emit_early_bypass(engine, reader, flow);
+        if (!engine->failed && !flow->stale && engine->dscp_mirror && flow->binding.bound &&
+            !flow->pending && flow->binding.last_verdict <= 1 &&
+            pkt_dscp > 0 && pkt_dscp <= 63 && flow->mirrored_dscp == 0) {
+            bool mirror_ok = true;
+            if (engine->standard_conntrack && !flow->fresh) {
+                struct flow_tuple tuple = packet_tuple(&flow->identity);
+                enum native_dpi_admission result = engine->admit(engine->context, &tuple, flow->first, NULL, &flow->binding);
+                if (result != dpi_bind) {
+                    engine->failed = result == dpi_error;
+                    flow->stale = true;
+                    mirror_ok = false;
+                }
+            }
+            if (mirror_ok) {
+                flow->mirrored_dscp = pkt_dscp;
+                deliver(engine, reader, flow, dpi_mirror, NULL, ev_gen);
+            }
+        }
     }
     flow->fresh = false;
     if (flow->stale)
@@ -1335,6 +1360,11 @@ void native_dpi_standard_conntrack(struct native_dpi *engine) {
 void native_dpi_enable_header_rules(struct native_dpi *engine)
 {
     engine->header_rules = true;
+}
+
+void native_dpi_enable_dscp_mirror(struct native_dpi *engine)
+{
+    engine->dscp_mirror = true;
 }
 
 void native_dpi_set_early_table(struct native_dpi *engine, const struct early_table *table)

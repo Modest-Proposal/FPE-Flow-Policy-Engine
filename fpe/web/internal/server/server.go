@@ -193,7 +193,7 @@ func dispatchFPE(method string, params map[string]any, cfg Config) any {
 	case "versions":
 		ver := cfg.Version
 		if ver == "" {
-			ver = "0.2.2"
+			ver = "0.2.4"
 		}
 		return map[string]any{
 			"versions": map[string]string{
@@ -341,6 +341,7 @@ func buildStandaloneSettings(cfg Config) map[string]any {
 						"native_conntrack_mode": "",
 						"early_marking":         "0",
 						"strict_wash":           "0",
+						"dscp_mirror":           "1",
 						"native_workers":        "1",
 						"native_ring_blocks":    "",
 						"native_ring_retire_ms": "",

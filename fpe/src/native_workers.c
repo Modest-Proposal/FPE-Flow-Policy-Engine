@@ -391,6 +391,8 @@ struct native_workers *native_workers_start(const char *device, const char *sele
             native_dpi_standard_conntrack(owner->dpi);
         if (owner->callbacks.header_rules)
             native_dpi_enable_header_rules(owner->dpi);
+        if (owner->callbacks.dscp_mirror)
+            native_dpi_enable_dscp_mirror(owner->dpi);
         if (owner->callbacks.early_table)
             native_dpi_set_early_table(owner->dpi, owner->callbacks.early_table);
         if (owner->callbacks.lifecycle)

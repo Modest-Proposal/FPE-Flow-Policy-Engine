@@ -50,6 +50,7 @@ function nativeDecision(decision) {
     if (!decision) return 'No submission yet';
     if (decision.action === 'unresolved') return 'Unresolved policy evaluation';
     if (decision.action === 'mark') return afDSCPName(decision.requested_dscp);
+    if (decision.action === 'mirror') return 'Mirror ' + afDSCPName(decision.requested_dscp);
     return decision.action === 'observe' ? 'Observe' : 'No match';
 }
 function conntrackIdentity(flow, includeId = false) {
@@ -66,7 +67,7 @@ function observedDSCPValue(value) {
 }
 function externalDSCP(flow) {
     const action = flow.decision?.action;
-    return action !== 'mark' && action !== 'observe' && (flow.upload_dscp > 0 || flow.download_dscp > 0);
+    return action !== 'mark' && action !== 'mirror' && action !== 'observe' && (flow.upload_dscp > 0 || flow.download_dscp > 0);
 }
 function observedDSCPText(flow) {
     if (flow.upload != null)
@@ -265,9 +266,14 @@ const TIN_META = [
 ];
 
 function flowEffectiveDscp(f) {
-    if (f.decision?.action === 'mark' && Number.isInteger(f.decision.requested_dscp))
+    if ((f.decision?.action === 'mark' || f.decision?.action === 'mirror') && Number.isInteger(f.decision.requested_dscp))
         return f.decision.requested_dscp;
-    for (const key of ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'stored_dscp']) {
+    const dscpKeys = ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'stored_dscp'];
+    for (const key of dscpKeys) {
+        if (Number.isInteger(f[key]) && f[key] > 0 && f[key] <= 63)
+            return f[key];
+    }
+    for (const key of dscpKeys) {
         if (Number.isInteger(f[key]) && f[key] >= 0 && f[key] <= 63)
             return f[key];
     }
@@ -872,7 +878,7 @@ return view.extend({
                 }
                 status.textContent = retired ?
                     'Terminal payload totals reflect the last observed L4 counters before retirement (capture may be incomplete; not definitive wire totals). Observed packet DSCP shows the latest IP header mark seen per direction (ECN excluded).' :
-                    'Observed packet DSCP shows the latest IP header mark seen per direction on the capture interface (ECN excluded; flow last-seen is not per-direction sample age). It does not attribute endpoint vs FPE vs shaper origin and may differ from CAKE.';
+                    'Observed packet DSCP shows the latest IP header mark seen per direction on the capture interface (ECN excluded; flow last-seen is not per-direction sample age). On LAN-side capture, upload packets are observed before WAN egress TC-BPF marking, so ↑ may still show CS0 even when bidirectional marking is applied.';
                 current.appendChild(grid);
             }).catch(()=>{
                 if (isCurrent()) status.textContent = retired ? 'Recently ended flow details are unavailable.' : 'Current flow details are unavailable.';
@@ -1047,12 +1053,19 @@ return view.extend({
                 };
                 const rawEnf = f.decision?.enforcement;
                 const enfText = rawEnf ? (enfLabels[rawEnf] || rawEnf) : '';
+                const preWanUpload = (f.capture_side || data.capture_side) === 'lan' &&
+                    (f.decision?.action === 'mark' || f.decision?.action === 'mirror') &&
+                    f.decision?.requested_dscp > 0 &&
+                    ['applied', 'refreshed', 'marked'].includes(rawEnf) &&
+                    f.upload_dscp === 0 && f.download_dscp === f.decision.requested_dscp;
+                const preWanTitle = preWanUpload ?
+                    'Upload packets are captured on LAN before WAN egress TC-BPF rewrites them to ' + afDSCPName(f.decision.requested_dscp) + '. Both directions are marked before CAKE.' : null;
                 return [
                     E('div', { class: 'fpe-dscp-row' }, [
                         text('span', tin.label, { class: 'fpe-pill ' + tin.pill }),
-                        text('span', observedDSCPText(f), { class: 'af-main' }),
+                        text('span', observedDSCPText(f), preWanTitle ? { class: 'af-main', title: preWanTitle } : { class: 'af-main' }),
                         ...(externalDSCP(f) ? [text('span', 'External DSCP', { class: 'fpe-pill',
-                            title: 'Non-zero DSCP observed without an FPE Mark or Observe decision. Strict wash can clear it to CS0 before shaping.'
+                            title: 'Non-zero DSCP observed without an FPE Mark, Mirror, or Observe decision. Mirror mode can copy it to the opposite direction, or Strict wash can clear it to CS0.'
                         })] : [])
                     ]),
                     E('div', {}, [
@@ -1061,7 +1074,8 @@ return view.extend({
                             rawEnf === 'unavailable'
                                 ? text('span', ' · ' + enfText, { class: 'fpe-advanced-only' })
                                 : ' · ' + enfText
-                        ] : [])
+                        ] : []),
+                        ...(preWanUpload ? [text('span', ' · ↑ marked at WAN egress', { class: 'af-sub', title: preWanTitle })] : [])
                     ])
                 ];
             }],

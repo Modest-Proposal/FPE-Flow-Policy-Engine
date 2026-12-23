@@ -255,22 +255,34 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Combine SHA256SUMS
-        run: |
-          cd release-artifacts
-          cat SHA256SUMS-*.txt | sort -u > SHA256SUMS.txt
-          rm -f SHA256SUMS-*.txt
-          cat SHA256SUMS.txt
-
-      - name: Attach artifacts to GitHub Release
+      - name: Merge SHA256SUMS.txt and attach Linux artifacts to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          cd release-artifacts
+          cat SHA256SUMS-*.txt | sort -k2,2 -u > linux-sums.txt
+          rm -f SHA256SUMS-*.txt
+
           if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" release-artifacts/* --clobber --repo "${GITHUB_REPOSITORY}"
+            if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null; then
+              # Preserve non-Linux checksums (e.g. OpenWrt APKs) and replace updated Linux entries
+              awk 'NR==FNR { seen[$2]=1; next } !($2 in seen)' linux-sums.txt SHA256SUMS.txt > base-sums.txt
+              cat base-sums.txt linux-sums.txt | sort -k2,2 -u > SHA256SUMS.txt
+              rm -f base-sums.txt
+            else
+              sort -k2,2 -u linux-sums.txt > SHA256SUMS.txt
+            fi
+            rm -f linux-sums.txt
+            gh release upload "${GITHUB_REF_NAME}" *.tar.gz *.deb SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
           else
-            gh release create "${GITHUB_REF_NAME}" release-artifacts/* \
+            sort -k2,2 -u linux-sums.txt > SHA256SUMS.txt
+            rm -f linux-sums.txt
+            gh release create "${GITHUB_REF_NAME}" *.tar.gz *.deb SHA256SUMS.txt \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi
+
+          echo "=== Final SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt

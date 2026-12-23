@@ -277,7 +277,7 @@ function componentVersions() {
             const field = trim(line ?? '');
             if (!field) {
                 if (version && index(packages, name) >= 0) {
-                    versions[name] = version;
+                    versions[name] = replace(version, /-r1$/, '');
                     sources[name] = 'apk_installed';
                 }
                 name = '';
@@ -398,7 +398,7 @@ function readMetrics() {
 
 const nativeDefaults = {
     dpi_source: 'native', native_capture: '', native_capture_side: 'lan',
-    native_conntrack_mode: '', early_marking: '0', strict_wash: '0', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
+    native_conntrack_mode: '', early_marking: '0', strict_wash: '0', dscp_mirror: '1', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
     native_worker_cpus: '', native_writer_cpus: '',
     native_flow_query: '0', native_evidence: '0', native_recent_flows: '256', native_recent_ttl: '300', live_source: 'native'
 };
@@ -454,6 +454,7 @@ function runtimeSettings(uci, state, backend) {
         mode: effective?.marking_mode ?? tc?.marking_mode ?? null,
         early_reason: tc?.early_reason ?? null,
         strict_wash: tc?.strict_wash ?? effective?.applied?.strict_wash ?? null,
+        dscp_mirror: tc?.dscp_mirror ?? effective?.applied?.dscp_mirror ?? null,
         early_rules: tc?.early_rules ?? null
     } : null;
     const running_source = !state.running ? 'stopped' :
@@ -613,6 +614,7 @@ function saveNativeRuntime(v) {
     if (!interfaceName(v.native_capture) || index(['lan', 'wan'], v.native_capture_side) < 0 ||
         (v.native_conntrack_mode != null && index(['', 'standard', 'timestamp'], v.native_conntrack_mode) < 0) ||
         (v.strict_wash != null && index(['0', '1'], v.strict_wash) < 0) ||
+        (v.dscp_mirror != null && index(['0', '1'], v.dscp_mirror) < 0) ||
         (v.early_marking != null && index(['0', '1'], v.early_marking) < 0) ||
         !numberInRange(v.native_workers, 1, 8) || !match(v.native_workers, /^[1-8]$/) ||
         index(['0', '1'], v.native_flow_query) < 0 ||

@@ -2,6 +2,17 @@
 
 All notable changes to Flow Policy Engine (`fpe` and `luci-app-fpe`) are documented in this file.
 
+## [0.2.4] — 2026-12-23
+
+### Features & Improvements
+- **DSCP Mirror Mode (default ON, early-mark capable):** When an unmatched or guessed flow carries a non-zero external DSCP mark in one direction (such as PlayStation/game-server inbound `CS4`) and `CS0` in the opposite direction, FPE mirrors that DSCP onto the `CS0` direction so CAKE shapes both directions cleanly. Works on both stock TCX (userspace-triggered on the first marked packet) and early-mark `mark_ct.bpf.o` (in-kernel per-flow LRU latch). Explicit rules and `observe` rules always take precedence, and `strict_wash` overrides `dscp_mirror`.
+- **OpenWrt 25.12 `x86_64` APK builds:** Enabled the `x86_64` OpenWrt 25.12 SDK build matrix and signed `gh-pages` APK feed publishing alongside `aarch64_generic` and `luci-app-fpe`.
+- **Linux packaging cleanup:** Separated standalone `fpe-web` into its own `fpe-web-<ver>-linux-<arch>.tar.gz` and `.deb` packages, stripped non-OpenWrt user-space binaries (`fped`, `fpe-performance`), unified Debian package naming (`<pkg>-<ver>-linux-<arch>.deb`), and merged `SHA256SUMS.txt` cleanly across Linux and OpenWrt release assets.
+
+### Bug Fixes
+- **Live Flows LAN-capture DSCP clarity:** On LAN-side capture (`br-lan`), upload packets are observed before WAN egress TC-BPF marking; Live Flows now prefers non-zero observed DSCP for tin calculation, adds an inline `↑ marked at WAN egress` cue + tooltip when bidirectional marking is applied, and renders `Mirror <DSCP>` decisions cleanly.
+- **Clean LuCI version display:** Stripped the `-r1` APK release suffix from LuCI's installed version header (keeping `-r2+` for packaging revisions) so public releases display `0.2.4` instead of `0.2.4-r1`.
+
 ## [0.2.3] — 2026-12-22
 
 ### OpenWrt Packaging & Resilience

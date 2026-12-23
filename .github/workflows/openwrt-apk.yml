@@ -103,14 +103,14 @@ jobs:
             llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
             llvm_bpf_sha256: 3f07164c83d2965bc8685bbb1f1efda4539e9c86e42779f52808655b039df574
             build_luci: true
-          # - target: x86
-          #   subtarget: '64'
-          #   pkg_arch: x86_64
-          #   sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
-          #   sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
-          #   llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
-          #   llvm_bpf_sha256: 7db8487187142057f11c0519c1c85910114625370f008a7ac1104820a8f6b67f
-          #   build_luci: false
+          - target: x86
+            subtarget: '64'
+            pkg_arch: x86_64
+            sdk_file: openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 1864152619092e781fa36a401960c8e9ae42d6a364c44ee5f0b197ca5f3c0fcc
+            llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+            llvm_bpf_sha256: 7db8487187142057f11c0519c1c85910114625370f008a7ac1104820a8f6b67f
+            build_luci: false
     steps:
       - uses: actions/checkout@v4
 

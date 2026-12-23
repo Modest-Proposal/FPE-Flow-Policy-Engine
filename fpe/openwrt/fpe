@@ -40,7 +40,7 @@ native_evidence_supported() {
 # Validate a proposed settings change against the saved policy and topology.
 # Overrides are in memory only, and use the same command as normal startup.
 check_runtime() {
-    local setting value diagnostic early_marking strict_wash
+    local setting value diagnostic early_marking strict_wash dscp_mirror
     load_profile
     for setting in "$@"; do
         value=${setting#*=}
@@ -51,6 +51,7 @@ check_runtime() {
             native_conntrack_mode) native_conntrack_mode=$value;;
             early_marking) early_marking=$value;;
             strict_wash) strict_wash=$value;;
+            dscp_mirror) dscp_mirror=$value;;
             native_profile) native_profile=$value;;
             native_flow_query) native_flow_query=$value;;
             native_evidence) native_evidence=$value;;
@@ -139,6 +140,7 @@ load_profile() {
     config_get native_conntrack_mode main native_conntrack_mode
     config_get_bool early_marking main early_marking 0
     config_get_bool strict_wash main strict_wash 0
+    config_get_bool dscp_mirror main dscp_mirror 1
     config_get native_profile main native_profile
     config_get_bool native_flow_query main native_flow_query 0
     config_get_bool native_evidence main native_evidence 0
@@ -195,6 +197,7 @@ valid_profile() {
     case "$native_capture_side" in lan|wan) ;; *) return 1;; esac
     case "$native_conntrack_mode" in ''|standard|timestamp) ;; *) return 1;; esac
     case "$strict_wash" in ''|0|1) ;; *) return 1;; esac
+    case "$dscp_mirror" in ''|0|1) ;; *) return 1;; esac
     case "$early_marking" in ''|0|1) ;; *) return 1;; esac
     case "$native_workers" in 1|[2-8]) ;; *) return 1;; esac
     valid_cpu_list "$native_worker_cpus" 1 || return 1
@@ -286,6 +289,7 @@ native_command() {
     fi
     [ -z "$native_profile" ] || set -- "$@" --native-profile "$native_profile"
     [ "$strict_wash" != 1 ] || set -- "$@" --tc-strict-wash
+    [ "$dscp_mirror" != 1 ] || [ "$strict_wash" = 1 ] || set -- "$@" --tc-dscp-mirror
     [ "$early_marking" != 1 ] || set -- "$@" --tc-early-object /usr/lib/bpf/mark_ct.bpf.o
     [ -z "$native_conntrack_mode" ] || set -- "$@" --native-conntrack-mode "$native_conntrack_mode"
     if [ "$native_workers" != 1 ]; then
@@ -314,7 +318,7 @@ native_command() {
 
 start_service() {
     local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
-    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash dscp_mirror
     local native_recent_flows native_recent_ttl
     local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
     load_profile
@@ -381,7 +385,7 @@ resolve_trigger_ifaces() {
 
 service_triggers() {
     local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
-    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash dscp_mirror
     local native_recent_flows native_recent_ttl
     local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
     local iface
@@ -395,7 +399,7 @@ service_triggers() {
 
 reload_service() {
     local enabled wan zone policy flow_limit mark_ttl retention retention_seconds wan_owner backend tc_upload tc_download tc_wan
-    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash
+    local dpi_source native_capture native_capture_side native_profile native_flow_query native_evidence native_conntrack_mode early_marking strict_wash dscp_mirror
     local native_recent_flows native_recent_ttl
     local native_workers native_ring_blocks native_ring_retire_ms native_worker_cpus native_writer_cpus
     load_profile

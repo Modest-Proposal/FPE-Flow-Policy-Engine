@@ -42,7 +42,7 @@ struct retained_mark {
 
 struct enforcer {
     struct tc_backend *tc;
-    bool strict_wash;
+    bool strict_wash, dscp_mirror;
     size_t capacity, active, peak, provisional;
     unsigned int ttl;
     unsigned long expired, write_errors;
@@ -62,6 +62,7 @@ struct enforcer *enforcer_open_tc(const char *object, const char *wan, const str
     if (!e)
         return NULL;
     e->strict_wash = interfaces && interfaces->strict_wash;
+    e->dscp_mirror = interfaces && interfaces->dscp_mirror && !e->strict_wash;
     e->tc = tc_backend_open(object, wan, interfaces, download, capacity, require_all);
     if (!e->tc) {
         perror("FPE TC BPF startup");
@@ -307,7 +308,10 @@ int enforcer_restore_tc(struct enforcer *e, struct conntrack *tracker,
     struct restart_verdict saved;
     struct timespec clock;
     while (matches && fread(&saved, sizeof(saved), 1, file) == 1) {
-        if (!saved.started_ns || (saved.dscp > 63 && !(e->strict_wash && saved.dscp == tc_observe)) ||
+        const bool valid_saved_dscp = saved.dscp <= 63 ||
+            ((e->strict_wash || e->dscp_mirror) && saved.dscp == tc_observe) ||
+            (e->dscp_mirror && (saved.dscp & tc_mirror_flag) && (saved.dscp & ~(unsigned int)tc_mirror_flag) <= 63);
+        if (!saved.started_ns || !valid_saved_dscp ||
             (saved.original.family != AF_INET && saved.original.family != AF_INET6) ||
             (saved.original.protocol != IPPROTO_TCP && saved.original.protocol != IPPROTO_UDP) ||
             clock_gettime(CLOCK_MONOTONIC, &clock) || saved.expires_ns <= monotonic_ns(clock) ||
@@ -501,11 +505,21 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
         && (!slot->connection.started_ns || slot->connection.started_ns == connection->started_ns)
 #endif
         ;
-    /* Observe is a live exemption only in strict mode. Never inherit it. */
+    /* Observe is a live exemption in strict-wash or mirror mode. Never inherit it. */
     if (event == classification_observe) {
         event = classification;
-        match = e->strict_wash;
+        match = e->strict_wash || e->dscp_mirror;
         dscp = tc_observe;
+        retain = false;
+    }
+    if (event == classification_mirror) {
+        /* Explicit rule verdicts always take precedence over mirroring. */
+        if (!e->dscp_mirror || !dscp || dscp > 63 || (same_flow && !(slot->dscp & tc_mirror_flag)))
+            return 0;
+        event = classification;
+        match = true;
+        dscp = (dscp & 63u) | tc_mirror_flag;
+        preserve = ~UINT64_C(1);
         retain = false;
     }
     if (event == classification_unresolved) {
