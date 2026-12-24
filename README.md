@@ -32,14 +32,14 @@ It runs standalone on modern Linux routers and gateways, and ships with first-cl
 
 ## Why FPE Exists
 
-Most apps never tag their own network traffic, so a shaper like CAKE ends up treating a voice call, a game match, and a huge background download the same way.
+Most applications don't mark their own traffic with DSCP, so QoS shapers like CAKE have to rely on router-side rules to tell a voice call, a game, a video stream, and a background download apart.
 
-Commercial routers solve this with built-in, closed-source Deep Packet Inspection (DPI). On Linux and OpenWrt, open-source QoS tools have mostly been stuck between two trade-offs:
+Commercial routers often solve this with proprietary Deep Packet Inspection (DPI). In the open-source Linux and OpenWrt ecosystem, existing tools have focused on different pieces of the problem:
 
-- **Port, IP, and DNS rules** (`sqm-scripts`, `qosify`, `qosmate`) — great shapers, but brittle as modern apps share port 443 and constantly rotate IPs.
-- **Older DPI setups** (`ndpi-netfilter` / `iptables`) — rely on out-of-tree kernel patches that break across upgrades, or heavy multi-daemon and cloud-coupled stacks.
+- Modern OpenWrt QoS tools (`sqm-scripts`, `qosify`, `qosmate`) are excellent at shaping and DSCP marking, using ports, IP sets, DNS snooping, or traffic heuristics rather than protocol-level DPI.
+- Earlier open-source DPI options typically relied on out-of-tree kernel modules (`ndpi-netfilter` / legacy `iptables`) or heavier multi-daemon and cloud-connected stacks.
 
-FPE fills that gap using standard Linux features (embedded `libnDPI`, Linux `conntrack`, and TC eBPF) so your router can identify apps locally and mark their packets for CAKE — with no kernel patches, no cloud dependency, and no legacy `iptables`.
+FPE is built to fill that specific gap: a single local daemon that combines `libnDPI`, Linux `conntrack`, and stock-kernel TC eBPF to classify traffic by application and mark DSCP right in front of your existing shaper — with no kernel patches, no legacy `iptables`, and no cloud dependency.
 
 ## How It Works with CAKE
 
