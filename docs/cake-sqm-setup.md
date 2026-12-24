@@ -1,6 +1,6 @@
 # CAKE SQM Setup (OpenWrt)
 
-FPE marks DSCP on your flows — **CAKE** does the actual queueing. OpenWrt's built-in `sqm-scripts` (`layer_cake.qos`) has zero resident daemon overhead and pairs cleanly with FPE once DSCP washing/squashing and flow offloading are turned off.
+FPE marks DSCP on your flows — **CAKE** does the actual queueing. OpenWrt's built-in `sqm-scripts` (`layer_cake.qos`) has zero resident daemon overhead and is the simplest drop-in companion. Other QoS managers (such as `qosmate`, `qosify`, or custom CAKE setups) can also be used alongside FPE as long as CAKE DSCP wash is off, conflicting DSCP/nftables/`ctinfo` remarking is disabled, and they do not flush or replace FPE's `clsact`/TCX hooks.
 
 > **Two requirements before starting:**
 > 1. **Disable flow offloading** (`flow_offloading=0` and `flow_offloading_hw=0` in `/etc/config/firewall`, or **Network → Firewall → Routing/NAT Offloading**). Offloaded flows bypass Linux TC ingress and `AF_PACKET`, preventing DPI classification and DSCP marking.

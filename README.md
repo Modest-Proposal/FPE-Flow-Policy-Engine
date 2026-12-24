@@ -42,13 +42,22 @@ uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setu
 
 1. **Disable flow offloading** (**Network → Firewall → Routing/NAT Offloading** off). Offloaded flows bypass Linux TC ingress and `AF_PACKET`, preventing DPI classification and DSCP marking.
 2. **Start FPE in LuCI:** Open **Network → Flow Policy Engine** and click **Enable & Start FPE**. Fresh installs automatically pre-load the 6-rule [starter policy](examples/starter-policy.json) mapped to CAKE tins.
-3. **Pair with CAKE SQM:** FPE marks packets; CAKE queues them. Make sure CAKE DSCP wash/squash is turned **off** — see the [CAKE SQM Setup Guide](docs/cake-sqm-setup.md) for a copy-paste UCI script and LuCI walkthrough.
+3. **Pair with CAKE SQM (or your preferred QoS manager):** FPE marks packets; CAKE queues them. `sqm-scripts` (`layer_cake.qos`) is the simplest drop-in companion — see the [CAKE SQM Setup Guide](docs/cake-sqm-setup.md). Other QoS projects (such as `qosmate`, `qosify`, or custom CAKE setups) can also be used alongside FPE if configured not to interfere (keep CAKE DSCP wash/squash off, disable conflicting DSCP/nftables/`ctinfo` remarking, and avoid flushing FPE's `clsact`/TCX hooks).
 
 To register the feed without installing yet, pass `--feed-only` (`... | sh -s -- --feed-only`). Re-running `setup.sh` (or running `apk update && apk upgrade fpe luci-app-fpe`) upgrades only FPE packages without touching unrelated OpenWrt base packages. Manual `.apk` downloads and checksums are on the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases).
 
 ### Standalone Linux (`aarch64` & `x86_64`)
 
 Download the `fpe` (and optional `fpe-web`) `.deb` or `.tar.gz` packages from the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases) and see the [`fped` CLI Manual](docs/fped-cli.md) for setup and `systemd` usage.
+
+## Why FPE Exists
+
+FPE started for a simple reason: nobody else had built it. Commercial routers have shipped closed, proprietary DPI-driven traffic classification for years, while open-source Linux and OpenWrt QoS tools stayed split between two worlds:
+
+- Modern OpenWrt QoS tools (like `qosify`, `qosmate`, and SQM) are great at CAKE/HFSC shaping and DSCP marking, but still rely primarily on ports, IP sets, DNS snooping, or packet-rate heuristics rather than protocol-level DPI.
+- Older open-source DPI approaches depended on out-of-tree kernel modules (`ndpi-netfilter` / legacy `iptables` patches that break across kernel upgrades) or heavy multi-daemon, cloud-coupled stacks.
+
+FPE bridges that gap with modern Linux primitives — embedded `libnDPI`, zero-copy `TPACKET_V3` capture, direct `libmnl` conntrack, and stock-kernel-compatible TC BPF/TCX — so Linux and OpenWrt routers can run local, application-aware flow policies alongside CAKE/SQM without kernel patches, legacy `iptables`, or closed ecosystems.
 
 ## How It Works with CAKE
 
