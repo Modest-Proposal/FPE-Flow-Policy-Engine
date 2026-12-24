@@ -10,7 +10,8 @@ All notable changes to Flow Policy Engine (`fpe` and `luci-app-fpe`) are documen
 - **Linux packaging cleanup:** Separated standalone `fpe-web` into its own `fpe-web-<ver>-linux-<arch>.tar.gz` and `.deb` packages, stripped non-OpenWrt user-space binaries (`fped`, `fpe-performance`), unified Debian package naming (`<pkg>-<ver>-linux-<arch>.deb`), and merged `SHA256SUMS.txt` cleanly across Linux and OpenWrt release assets.
 
 ### Bug Fixes
-- **Live Flows LAN-capture DSCP clarity:** On LAN-side capture (`br-lan`), upload packets are observed before WAN egress TC-BPF marking; Live Flows now prefers non-zero observed DSCP for tin calculation, adds an inline `↑ marked at WAN egress` cue + tooltip when bidirectional marking is applied, and renders `Mirror <DSCP>` decisions cleanly.
+- **Live Flows LAN-capture DSCP clarity:** On LAN-side capture (`br-lan`), upload packets are observed before WAN egress TC-BPF marking; Live Flows now prefers non-zero observed DSCP for tin calculation, shows active marking cues (`Marking <DSCP>` / `Mirroring <DSCP>` with `· ↑ WAN egress` tooltip instead of internal `Applied` writer status), and omits redundant `unchanged` suffixes on unmatched/observe rows.
+- **One-shot FPE-only upgrades in `setup.sh`:** Re-running the signed-feed `setup.sh` script now upgrades existing `fpe` and `luci-app-fpe` installations (`apk upgrade fpe luci-app-fpe`) without touching unrelated OpenWrt base packages.
 - **Clean LuCI version display:** Stripped the `-r1` APK release suffix from LuCI's installed version header (keeping `-r2+` for packaging revisions) so public releases display `0.2.4` instead of `0.2.4-r1`.
 
 ## [0.2.3] — 2026-12-22

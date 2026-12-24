@@ -56,7 +56,7 @@ Leave SQM/CAKE wash off to keep FPE's marks. Later shaper rules can still overri
 
 ## OpenWrt service
 
-The `fpe` APK provides the ARM64 `fped` and `fpe-performance` binaries, compiled BPF objects (`/usr/lib/bpf/fpe-mark.bpf.o`, `/usr/lib/bpf/fpe-pair.bpf.o`, `/usr/lib/bpf/mark_ct.bpf.o`), native profile catalog (`/usr/share/ucode/fpe/ndpi-profile.uc`), upstream `libnDPI` provenance (`/usr/share/fpe/COPYING-nDPI`, `/usr/share/fpe/ndpi-provenance.txt`), and its OpenWrt `procd` service.
+The `fpe` APK (`aarch64_generic` and `x86_64`) provides the `fped` and `fpe-performance` binaries, compiled BPF objects (`/usr/lib/bpf/fpe-mark.bpf.o`, `/usr/lib/bpf/fpe-pair.bpf.o`, `/usr/lib/bpf/mark_ct.bpf.o`), native profile catalog (`/usr/share/ucode/fpe/ndpi-profile.uc`), upstream `libnDPI` provenance (`/usr/share/fpe/COPYING-nDPI`, `/usr/share/fpe/ndpi-provenance.txt`), and its OpenWrt `procd` service.
 
 | Source | Router path |
 | --- | --- |
@@ -85,7 +85,7 @@ Install `luci-app-fpe` alongside `fpe` and open **Network → Flow Policy Engine
 
 ## Build the OpenWrt APKs
 
-Use the OpenWrt 25.12.6 `rockchip/armv8` SDK for the R6S. The staging script deterministically replaces only the owned package files and supports `fpe` and `luci-app-fpe` (`ndpid` and `ndpid-service` are retired).
+Use an OpenWrt 25.12 SDK for your target architecture (e.g., `armsr/armv8` or `rockchip/armv8` for `aarch64_generic`, or `x86/64` for `x86_64`). The staging script deterministically replaces only the owned package files for `fpe` and `luci-app-fpe`.
 
 ```sh
 sh fpe/openwrt/stage-sdk.sh /path/to/sdk fpe
@@ -106,19 +106,24 @@ make package/fpe/compile package/luci-app-fpe/compile
   ```sh
   uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setup.sh | sh
   ```
-  Installs the ECDSA P-256 public key (`/etc/apk/keys/fpe-feed.pem`), registers `/etc/apk/repositories.d/fpe.list` for your architecture (`/etc/apk/arch`), adds both to `/etc/sysupgrade.conf`, runs `apk update`, and installs `fpe` and `luci-app-fpe` without `--allow-untrusted`. Future upgrades use standard `apk update && apk upgrade`.
+  Installs the ECDSA P-256 public key (`/etc/apk/keys/fpe-feed.pem`), registers `/etc/apk/repositories.d/fpe.list` for your architecture (`/etc/apk/arch`), adds both to `/etc/sysupgrade.conf`, runs `apk update`, and installs or upgrades `fpe` and `luci-app-fpe` without `--allow-untrusted`.
+- **Upgrading FPE only:** Re-run `setup.sh` or run:
+  ```sh
+  apk update && apk upgrade fpe luci-app-fpe
+  /etc/init.d/fpe restart
+  ```
+  This upgrades only FPE packages (and any dependency explicitly required by FPE) without touching unrelated OpenWrt base packages. `/etc/config/fpe` and `/etc/fpe/policy.json` are preserved across upgrades.
 - **Manual local APK install on OpenWrt 25.12:**
   ```sh
   apk update
-  apk add --allow-untrusted --force-non-repository /tmp/fpe-0.2.3-openwrt-aarch64.apk /tmp/luci-app-fpe-0.2.3-openwrt-all.apk
+  apk add --allow-untrusted --force-non-repository /tmp/fpe-<version>-r1-openwrt-<arch>.apk /tmp/luci-app-fpe-<version>-r1-openwrt-all.apk
   ```
-  Configure `fpe.main` (or use **LuCI → Network → Flow Policy Engine → Settings**), validate with `/etc/init.d/fpe check_runtime`, then run `/etc/init.d/fpe enable && /etc/init.d/fpe start`.
-- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU HVF clean-install test:**
+  Then open **LuCI → Network → Flow Policy Engine** and click **Enable & Start FPE** (or configure `fpe.main`, run `/etc/init.d/fpe check_runtime`, and run `/etc/init.d/fpe enable && /etc/init.d/fpe start`).
+- **Rollback:** Pin the previous version from the signed feed (e.g., `apk add fpe=<old-ver>-r1 luci-app-fpe=<old-ver>-r1`) or install preserved local APKs in one transaction, then run `/etc/init.d/fpe restart`.
+- **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU verification:**
   ```sh
   python3 fpe/tests/stock-qemu-layer3.py \
-    --fpe-apk /path/to/fpe-0.1.0-r<N>.apk \
-    --luci-apk /path/to/luci-app-fpe-0.1.0-r<M>.apk
+    --fpe-apk /path/to/fpe-<version>-r1-openwrt-aarch64_generic.apk \
+    --luci-apk /path/to/luci-app-fpe-<version>-r1-openwrt-all.apk
   ```
-  Boots an official unmodified stock OpenWrt 25.12.6 `armsr/armv8` initramfs image in QEMU (`hvf`/`kvm`/TCG), verifies stock non-BTF kernel properties, installs the supplied APKs, and executes Cases 1–4 plus 6/6 Packet #1 LAN-upload wire marking checks.
-- **Upgrade:** Preserve the prior known-good `fpe` and `luci-app-fpe` APKs (e.g. under `/root/fpe-rollback-*/`) and record SHA-256 hashes of active configs (`/etc/config/fpe`, `/etc/fpe/policy.json`, `/etc/fpe/native-*-profile.json`, `/etc/config/network`, `/etc/config/firewall`, `/etc/config/qosmate`) before upgrading. Install local APKs in one transaction (`apk add --allow-untrusted --force-non-repository ...`), then run `/etc/init.d/fpe restart` to activate the upgraded `fped` binary (`post-upgrade` runs `--check-native` without restarting the running daemon) and re-check config hashes and TCX attachment (`2/2`). When upgrading from legacy (`r45`/`r65` or `r47`/`r66`), stop and disable `fpe-live` first; `luci-app-fpe` `postinst` cleans dangling `fpe-live` symlinks while preserving `/var/run/fpe-live/evidence`.
-- **Rollback:** Install the preserved prior `luci-app-fpe` and `fpe` APKs together with `apk add --allow-untrusted --force-non-repository` (or downgrade `luci-app-fpe` before `fpe`, since `luci-app-fpe` r67+ requires `fpe >= 0.1.0-r48`), then run `/etc/init.d/fpe restart` and verify service health and config hashes.
+  Boots an unmodified stock OpenWrt 25.12.6 `armsr/armv8` initramfs image in QEMU (`hvf`/`kvm`/TCG), verifies stock non-BTF kernel properties, installs the supplied APKs, and executes Cases 1–4 plus 6/6 Packet #1 LAN-upload wire marking checks.

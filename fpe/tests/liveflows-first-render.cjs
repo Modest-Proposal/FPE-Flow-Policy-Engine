@@ -543,7 +543,7 @@ function mount(modules) {
             await page.goto('http://fpe.test/native');
             const http = page.locator('tr[data-flow$=":1"]');
             const pending = page.locator('tr[data-flow$=":2"]');
-            await http.getByText('FPE: AF31 (26) · applied',{exact:true}).waitFor();
+            await http.getByText('FPE: Marking AF31 (26)',{exact:true}).waitFor();
             await http.getByText('↓ 123 B',{exact:true}).waitFor();
             await http.getByText('↑ 42 B',{exact:true}).waitFor();
             await pending.getByText('Forward 123 B',{exact:true}).waitFor();
@@ -555,8 +555,8 @@ function mount(modules) {
             }}));
             await page.locator('.af-details:visible').getByText('Pending',{exact:true}).waitFor();
             await page.getByRole('button',{name:'Close inspector'}).click();
-            await page.locator('tr[data-flow$=":3"]').getByText('FPE: Observe · unchanged',{exact:true}).waitFor();
-            await page.locator('tr[data-flow$=":4"]').getByText('FPE: No match · unchanged',{exact:true}).waitFor();
+            await page.locator('tr[data-flow$=":3"]').getByText('FPE: Observe',{exact:true}).waitFor();
+            await page.locator('tr[data-flow$=":4"]').getByText('FPE: No match',{exact:true}).waitFor();
             const id = await http.getAttribute('data-flow');
             await http.getByRole('button',{name:'HTTP native'}).click();
             await page.waitForFunction(() => fixture.details.length === 2);
@@ -574,7 +574,7 @@ function mount(modules) {
                 return baseline;
             }
             await nativeRefresh('cs0');
-            await http.getByText('FPE: CS0 (0) · applied',{exact:true}).waitFor();
+            await http.getByText('FPE: Marking CS0 (0)',{exact:true}).waitFor();
             assert.equal(await http.getAttribute('data-flow'),id);
             const beforeStale = await nativeRefresh('stale');
             await page.getByText(/Stale snapshot from .*Native flow list interrupted/).waitFor();

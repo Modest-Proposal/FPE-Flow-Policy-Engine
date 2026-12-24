@@ -1047,17 +1047,27 @@ return view.extend({
             ['dscp','Observed packet DSCP (latest)','stored_dscp',function(f){
                 const tin = flowTin(f);
                 const enfLabels = {
-                    applied: 'Applied', marked: 'Marked', preserved: 'Preserved', observed: 'Observe only',
-                    unmatched: 'No rule', pending: 'Pending', unavailable: 'Unavailable', failed: 'Failed',
+                    applied: 'Applied', refreshed: 'Refreshed', marked: 'Marked',
+                    preserved: 'Preserved', observed: 'Observe only', unmatched: 'No rule',
+                    withdrawn: 'Withdrawn', capacity: 'Capacity full', stale: 'Stale',
+                    pending: 'Pending', unavailable: 'Unavailable', failed: 'Failed',
                     not_applied: 'Not applied', skipped: 'Skipped'
                 };
+                const action = f.decision?.action;
                 const rawEnf = f.decision?.enforcement;
-                const enfText = rawEnf ? (enfLabels[rawEnf] || rawEnf) : '';
+                const activeMark = (action === 'mark' || action === 'mirror') &&
+                    ['applied', 'refreshed', 'marked'].includes(rawEnf);
+                const decisionText = activeMark
+                    ? (action === 'mirror' ? 'Mirroring ' : 'Marking ') + afDSCPName(f.decision.requested_dscp)
+                    : nativeDecision(f.decision);
+                const hideEnf = activeMark ||
+                    (action === 'observe' && (!rawEnf || rawEnf === 'unchanged' || rawEnf === 'observed')) ||
+                    (action === 'no_match' && (!rawEnf || rawEnf === 'unchanged' || rawEnf === 'unmatched'));
+                const enfText = (!hideEnf && rawEnf) ? (enfLabels[rawEnf] || rawEnf) : '';
                 const preWanUpload = (f.capture_side || data.capture_side) === 'lan' &&
-                    (f.decision?.action === 'mark' || f.decision?.action === 'mirror') &&
+                    activeMark &&
                     f.decision?.requested_dscp > 0 &&
-                    ['applied', 'refreshed', 'marked'].includes(rawEnf) &&
-                    f.upload_dscp === 0 && f.download_dscp === f.decision.requested_dscp;
+                    f.upload_dscp === 0;
                 const preWanTitle = preWanUpload ?
                     'Upload packets are captured on LAN before WAN egress TC-BPF rewrites them to ' + afDSCPName(f.decision.requested_dscp) + '. Both directions are marked before CAKE.' : null;
                 return [
@@ -1069,13 +1079,13 @@ return view.extend({
                         })] : [])
                     ]),
                     E('div', {}, [
-                        'FPE: ' + nativeDecision(f.decision),
+                        'FPE: ' + decisionText,
                         ...(enfText ? [
                             rawEnf === 'unavailable'
                                 ? text('span', ' · ' + enfText, { class: 'fpe-advanced-only' })
                                 : ' · ' + enfText
                         ] : []),
-                        ...(preWanUpload ? [text('span', ' · ↑ marked at WAN egress', { class: 'af-sub', title: preWanTitle })] : [])
+                        ...(preWanUpload ? [text('span', ' · ↑ WAN egress', { class: 'af-sub', title: preWanTitle })] : [])
                     ])
                 ];
             }],
