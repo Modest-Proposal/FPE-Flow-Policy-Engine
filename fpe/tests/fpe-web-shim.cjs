@@ -515,6 +515,10 @@ async function main() {
 	const settings = await testRoute('/settings', 'FPE Settings');
 	assert(settings.rpcCalls.includes('luci.fpe:settings'), 'Settings must call luci.fpe:settings');
 	assert(settings.renderedText.includes('CAKE DSCP wash is active on ifb4eth0'), 'Settings must render System Readiness banner');
+	assert(settings.renderedText.includes('Hardware Performance Profile'), 'Settings must render Hardware Performance Profile presets');
+	assert(settings.renderedText.includes('Compact Router') && settings.renderedText.includes('Performance Router') && settings.renderedText.includes('Multi-Gig Appliance'),
+		'Settings must render all 3 hardware profile tiers');
+	assert(settings.renderedText.includes('FPE DPI runtime'), 'Settings must expose FPE DPI runtime panel without hiding behind Advanced mode');
 
 	console.log('fpe-web luci-shim.js runtime harness passed across all 4 views (liveflows, rules, queues, settings).');
 }

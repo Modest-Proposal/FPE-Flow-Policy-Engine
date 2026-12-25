@@ -152,6 +152,8 @@ function runtimePanel(runtime, refresh) {
 		_('Requested TPACKET_V3 block retirement timeout (2–20 ms; default 20 ms). Lower values can reduce sparse-flow DPI wait but increase worker CPU under steady traffic.'));
 	const cpuListHint = E('p', { class: 'fpe-annotation', style: 'margin-top:.65rem' },
 		_('Use Linux CPU lists such as 0,2-3. Leave blank to inherit allowed CPUs.'));
+	const singleWorkerHint = E('p', { class: 'fpe-annotation', style: 'margin-top:.55rem' },
+		_('Select 2–8 workers to configure capture ring blocks, retirement timeout, and per-worker CPU pinning.'));
 	const parallelTuning = E('div', { class: 'fpe-settings-fields' }, [ringBlocksField, ringRetireField]);
 	const parallelFields = E('section', { class: 'fpe-settings-group' }, [
 		E('h4', {}, _('Parallel capture')),
@@ -159,6 +161,7 @@ function runtimePanel(runtime, refresh) {
 			label(_('Native capture workers'), workers),
 			label(_('Writer CPUs'), writer, _('With one worker, writer and capture share this CPU list.'))
 		]),
+		singleWorkerHint,
 		parallelTuning,
 		cpuListHint,
 		affinity
@@ -267,8 +270,8 @@ function runtimePanel(runtime, refresh) {
 	function sync() {
 		nativeFields.hidden = !canUseNative;
 		const multiWorker = parallel && workerTotal() >= 2;
+		singleWorkerHint.hidden = !parallel || multiWorker;
 		parallelTuning.hidden = !multiWorker;
-		cpuListHint.hidden = !multiWorker;
 		affinity.hidden = !multiWorker;
 		ring.disabled = !multiWorker;
 		ringRetire.disabled = !multiWorker;
@@ -385,7 +388,7 @@ function runtimePanel(runtime, refresh) {
 			E('div', { class: 'fpe-settings-actions' }, [tools([save]), E('small', { class: 'fpe-annotation' },
 				_('Capture changes reload a running FPE service. When FPE is stopped, settings apply at the next start.'))
 			])
-		]), true);
+		]), preferences.getMode?.() === 'advanced');
 }
 
 function nativeProfilePanel(runtime, refresh) {
@@ -510,7 +513,7 @@ function nativeProfilePanel(runtime, refresh) {
 				E('small', { class: 'fpe-annotation' },
 					_('Validated with fped --check-native-profile before saving. Reloads running native FPE with rollback on failure.'))
 			])
-		]), true);
+		]), preferences.getMode?.() === 'advanced');
 }
 
 function advancedSettings(state, { native = false } = {}) {
@@ -706,7 +709,6 @@ return view.extend({
 	render(settings) {
 		this.settings = settings;
 		this.performancePanel = performance.panel();
-		this.performancePanel.classList.add('fpe-advanced-only');
 		const settingsDefaults = preferences.defaults('settings');
 		settingsDefaults.classList.add('fpe-advanced-only');
 		this.body = E('div', {}, this.settingsPage());
@@ -716,8 +718,8 @@ return view.extend({
 				this.refreshMetrics?.();
 		});
 		const root = E('div', { class: 'fpe-ui fpe-settings' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=40') }),
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=40') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=41') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=41') }),
 			E('h2', {}, _('FPE Settings')), workspace.navigation('settings'), settingsDefaults, this.performancePanel, this.body
 		]);
 		preferences.applyUiState?.(root);
@@ -763,7 +765,7 @@ return view.extend({
 				}));
 			};
 			const advancedFields = advanced.filter(key => key in fields);
-			const advancedSection = advancedFields.length || notes.length ? E('details', { class: 'fpe-settings-advanced fpe-advanced-only' }, [
+			const advancedSection = advancedFields.length || notes.length ? E('details', { class: 'fpe-settings-advanced' }, [
 				E('summary', {}, advancedTitle),
 				...notes,
 				...(advancedFields.length ? [renderFields(advancedFields)] : [])
@@ -923,11 +925,204 @@ return view.extend({
 			this.body.replaceChildren(this.settingsPage());
 		};
 		const runtimeSection = runtimePanel(runtime, reloadPage);
-		if (runtimeSection) runtimeSection.classList.add('fpe-advanced-only');
 		const nativeInspection = nativeProfilePanel(runtime, reloadPage);
-		if (nativeInspection) nativeInspection.classList.add('fpe-advanced-only');
-		if (diagnostics) diagnostics.classList.add('fpe-advanced-only');
 		const svc = settings.state.fpe;
+		const presetsPanel = (() => {
+			if (!runtime)
+				return null;
+			const cfg = runtime.configured || {};
+			const eff = runtime.effective || {};
+			const parallel = runtime.parallel === true;
+			const timestampSupported = runtime.timestamp_supported === true;
+			const btfReady = Boolean(eff.btf_vmlinux && eff.btf_nf_conntrack && eff.kallsyms_available);
+			const canApply = Boolean(svc.installed && runtime.supported && runtime.single && runtime.backend === 'tc-bpf');
+			const autoCt = timestampSupported ? 'timestamp' : 'standard';
+			const autoEarly = btfReady ? '1' : '0';
+			const profiles = [
+				{
+					id: 'compact',
+					title: _('Compact Router'),
+					hardware: _('2–4 cores · 256–512 MiB RAM · up to 500 Mbps'),
+					examples: _('OpenWrt One, Flint 2, RPi 4, entry ARM64'),
+					fpe: { flow_limit: '8192', mark_ttl: '300', retention: '1', retention_seconds: '15' },
+					runtime: {
+						native_workers: '1',
+						native_conntrack_mode: 'standard',
+						early_marking: '0',
+						strict_wash: '0',
+						dscp_mirror: '1',
+						native_recent_flows: '256'
+					},
+					specs: [_('1 worker'), _('8,192 flows'), _('Standard CT'), _('Stock TCX'), _('256 recent')]
+				},
+				{
+					id: 'performance',
+					title: _('Performance Router'),
+					hardware: _('4–8 cores · 2–8 GiB RAM · 1–2.5 Gbps'),
+					examples: _('NanoPi R6S, Orange Pi 5, RPi 5'),
+					fpe: { flow_limit: '16384', mark_ttl: '300', retention: '1', retention_seconds: '15' },
+					runtime: {
+						native_workers: parallel ? '2' : '1',
+						...(parallel ? { native_ring_blocks: '32', native_ring_retire_ms: '6' } : {}),
+						native_conntrack_mode: autoCt,
+						early_marking: autoEarly,
+						strict_wash: '0',
+						dscp_mirror: '1',
+						native_recent_flows: '256'
+					},
+					specs: [
+						parallel ? _('2 workers · 32 blocks · 6 ms') : _('1 worker'),
+						_('16,384 flows'),
+						autoCt === 'timestamp' ? _('Timestamp CT') : _('Standard CT'),
+						autoEarly === '1' ? _('Early bidirectional') : _('Stock TCX'),
+						_('256 recent')
+					]
+				},
+				{
+					id: 'multigig',
+					title: _('Multi-Gig Appliance'),
+					hardware: _('4–8+ cores · 4+ GiB RAM · 2.5–10 Gbps'),
+					examples: _('x86_64 mini-PCs (N100, N305), high-core gateways'),
+					fpe: { flow_limit: '32768', mark_ttl: '300', retention: '1', retention_seconds: '15' },
+					runtime: {
+						native_workers: parallel ? '4' : '1',
+						...(parallel ? { native_ring_blocks: '64', native_ring_retire_ms: '4' } : {}),
+						native_conntrack_mode: autoCt,
+						early_marking: autoEarly,
+						strict_wash: '0',
+						dscp_mirror: '1',
+						native_recent_flows: '512'
+					},
+					specs: [
+						parallel ? _('4 workers · 64 blocks · 4 ms') : _('1 worker'),
+						_('32,768 flows'),
+						autoCt === 'timestamp' ? _('Timestamp CT') : _('Standard CT'),
+						autoEarly === '1' ? _('Early bidirectional') : _('Stock TCX'),
+						_('512 recent')
+					]
+				}
+			];
+			const curCt = cfg.native_conntrack_mode || (timestampSupported ? 'timestamp' : 'standard');
+			const curMirror = cfg.dscp_mirror === '0' ? '0' : '1';
+			const curRetainSec = String(fpe.retention_seconds ?? '15');
+			const matchesProfile = p => {
+				if (svc.limits && (String(fpe.flow_limit) !== p.fpe.flow_limit || String(fpe.mark_ttl) !== p.fpe.mark_ttl))
+					return false;
+				if (String(fpe.retention) !== p.fpe.retention || curRetainSec !== p.fpe.retention_seconds)
+					return false;
+				if (String(cfg.native_workers || '1') !== p.runtime.native_workers)
+					return false;
+				if (curCt !== p.runtime.native_conntrack_mode ||
+					String(cfg.early_marking || '0') !== p.runtime.early_marking ||
+					String(cfg.strict_wash || '0') !== p.runtime.strict_wash ||
+					curMirror !== p.runtime.dscp_mirror ||
+					String(cfg.native_recent_flows ?? '256') !== p.runtime.native_recent_flows)
+					return false;
+				if (Number(p.runtime.native_workers) >= 2) {
+					if (String(cfg.native_ring_blocks || '') !== p.runtime.native_ring_blocks)
+						return false;
+					if (String(cfg.native_ring_retire_ms || '20') !== p.runtime.native_ring_retire_ms)
+						return false;
+				}
+				return true;
+			};
+			const activeProfile = profiles.find(matchesProfile) || null;
+			const buttons = [];
+			let busy = false;
+			const applyProfile = async p => {
+				if (busy || !canApply) return;
+				busy = true;
+				for (const btn of buttons) btn.disabled = true;
+				try {
+					const fpePayload = {
+						enabled: fpe.enabled === '1' ? '1' : '0',
+						wan: fpe.wan || (fpe.tc_wan?.[0] ?? ''),
+						zone: String(fpe.zone ?? '0'),
+						retention: p.fpe.retention,
+						retention_seconds: p.fpe.retention_seconds,
+						...(svc.limits ? { flow_limit: p.fpe.flow_limit, mark_ttl: p.fpe.mark_ttl } : {})
+					};
+					const fpeChanged = fpePayload.retention !== String(fpe.retention) ||
+						fpePayload.retention_seconds !== curRetainSec ||
+						(svc.limits && (fpePayload.flow_limit !== String(fpe.flow_limit) || fpePayload.mark_ttl !== String(fpe.mark_ttl)));
+					if (fpeChanged)
+						result(await saveSettings('fpe', fpePayload));
+
+					const targetWorkers = Number(p.runtime.native_workers);
+					const captureDev = cfg.native_capture || runtime.capture_interfaces?.defaultDevice ||
+						fpe.tc_upload?.[0] || fpe.suggested_interfaces?.lan?.[0] || '';
+					if (!captureDev)
+						throw Error(_('Select a capture interface before applying a hardware profile.'));
+					const savedWorkerCpus = String(cfg.native_worker_cpus || '');
+					const workerCpuCount = savedWorkerCpus ? savedWorkerCpus.split(';').length : 0;
+					const rtPayload = {
+						dpi_source: 'native',
+						live_source: 'native',
+						native_capture: captureDev,
+						native_capture_side: cfg.native_capture_side || 'lan',
+						native_conntrack_mode: p.runtime.native_conntrack_mode,
+						early_marking: p.runtime.early_marking,
+						strict_wash: p.runtime.strict_wash,
+						dscp_mirror: p.runtime.dscp_mirror,
+						native_workers: p.runtime.native_workers,
+						native_writer_cpus: String(cfg.native_writer_cpus || ''),
+						native_flow_query: cfg.native_flow_query === '0' ? '0' : '1',
+						native_evidence: cfg.native_evidence === '1' ? '1' : '0',
+						native_recent_flows: p.runtime.native_recent_flows,
+						native_recent_ttl: String(cfg.native_recent_ttl ?? '300')
+					};
+					if (targetWorkers > 1) {
+						rtPayload.native_ring_blocks = p.runtime.native_ring_blocks;
+						rtPayload.native_ring_retire_ms = p.runtime.native_ring_retire_ms;
+						rtPayload.native_worker_cpus = workerCpuCount === targetWorkers ? savedWorkerCpus : '';
+					}
+					const rtReply = result(await saveSettings('native-runtime', rtPayload));
+					const changed = fpeChanged || !rtReply.unchanged;
+					ui.addNotification(null, E('p', {}, changed
+						? _('Applied "%s" hardware profile.').format(p.title)
+						: _('"%s" profile is already active.').format(p.title)), 'info');
+					if (changed)
+						await reloadPage();
+				} catch (err) {
+					message(err);
+				} finally {
+					busy = false;
+					for (const btn of buttons) btn.disabled = !canApply;
+				}
+			};
+			const tiles = profiles.map(p => {
+				const isActive = activeProfile?.id === p.id;
+				const applyBtn = button(isActive ? _('Active profile') : _('Apply profile'), () => applyProfile(p), {
+					class: 'cbi-button' + (isActive ? '' : ' cbi-button-action'),
+					disabled: !canApply || isActive,
+					'data-fpe-preset': p.id
+				});
+				if (!isActive) buttons.push(applyBtn);
+				return E('article', { class: 'fpe-preset-tile' + (isActive ? ' is-active' : '') }, [
+					E('div', { class: 'fpe-preset-body' }, [
+						E('div', { class: 'fpe-preset-top' }, [
+							E('h4', { class: 'fpe-preset-title' }, p.title),
+							...(isActive ? [E('span', { class: 'fpe-pill fpe-pill-early' }, _('Active'))] : [])
+						]),
+						E('div', { class: 'fpe-preset-hw' }, p.hardware),
+						E('div', { class: 'fpe-preset-examples' }, p.examples),
+						E('div', { class: 'fpe-preset-specs' }, p.specs.map(spec => E('span', { class: 'fpe-badge' }, spec)))
+					]),
+					E('div', { class: 'fpe-preset-foot' }, [applyBtn])
+				]);
+			});
+			return E('section', { class: 'fpe-card fpe-section fpe-presets-card', 'aria-label': _('Hardware performance profile') }, [
+				E('div', { class: 'fpe-presets-head' }, [
+					E('div', {}, [
+						E('h3', {}, _('Hardware Performance Profile')),
+						E('p', { class: 'fpe-annotation' }, _('Quickly tune workers, flow table capacity, ring depth, and kernel features for your hardware. Preserves interfaces, rules, and compatible CPU pinning.'))
+					]),
+					E('span', { class: 'fpe-pill ' + (activeProfile ? 'fpe-pill-early' : 'fpe-pill-best-effort') },
+						activeProfile ? _('Profile: %s').format(activeProfile.title) : _('Profile: Custom'))
+				]),
+				E('div', { class: 'fpe-presets-grid' }, tiles)
+			]);
+		})();
 		const heroAction = (command, labelText, extraClass = '') => button(labelText, async ev => {
 			const control = ev.currentTarget;
 			control.disabled = true;
@@ -1034,9 +1229,9 @@ return view.extend({
 			classicInput.checked = preferences.getLayout?.() === 'classic';
 		});
 		const appearancePanel = preferences.rememberSection('settings', 'appearance', E('details', {
-			class: 'fpe-card fpe-section fpe-settings-panel fpe-advanced-only fpe-classic-toggle-panel'
+			class: 'fpe-card fpe-section fpe-settings-panel fpe-classic-toggle-panel'
 		}, [
-			E('summary', {}, _('Interface appearance (Advanced)')),
+			E('summary', {}, _('Interface appearance')),
 			E('div', { class: 'fpe-settings-fields' }, [
 				label(_('Classic LuCI layout (regression fallback)'), classicInput,
 					_('Bypasses modern FPE styling across all FPE views and renders the original utilitarian LuCI layout. Stored locally in this browser.'))
@@ -1080,8 +1275,10 @@ return view.extend({
 			...(readinessStack ? [readinessStack] : []),
 			heroCard,
 			classicServices,
+			...(presetsPanel ? [presetsPanel] : []),
+			enforcementPanel, runtimeSection, nativeInspection,
 			...(diagnostics ? [diagnostics] : []),
-			enforcementPanel, runtimeSection, nativeInspection, appearancePanel
+			appearancePanel
 		]);
 	}
 });

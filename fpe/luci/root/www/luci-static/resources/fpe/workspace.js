@@ -1366,7 +1366,7 @@ function build(view, flow, draft, options = {}) {
 		...(organization?[organization.panel]:[]),
 		ruleToolbar,tagControls,starterBox,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
 		formBox,result,policyTools,reviewer.panel);
-	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=40')}),pageHeading,nav,editor,devicePage,help);
+	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=41')}),pageHeading,nav,editor,devicePage,help);
 	organization?.update(rules);
 	setSample(flow);renderConditions();renderRules();show();enforcementState();
 	result.textContent=savedPolicy.error;

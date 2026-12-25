@@ -203,3 +203,103 @@
 	font-variant-numeric: tabular-nums;
 	margin-top: .15rem;
 }
+
+/* Hardware Performance Profile Presets */
+.fpe-presets-card {
+	display: flex;
+	flex-direction: column;
+	gap: .85rem;
+}
+.fpe-presets-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: .5rem 1rem;
+}
+.fpe-presets-head h3 {
+	margin: 0 0 .2rem;
+}
+.fpe-presets-head .fpe-annotation {
+	margin: 0;
+}
+.fpe-presets-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+	gap: .8rem;
+}
+.fpe-preset-tile {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: .75rem;
+	padding: .85rem .95rem;
+	border: 1px solid var(--border-color-medium, #8885);
+	border-radius: 10px;
+	box-sizing: border-box;
+}
+.fpe-preset-body {
+	display: flex;
+	flex-direction: column;
+	gap: .35rem;
+}
+.fpe-preset-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: .5rem;
+}
+.fpe-preset-title {
+	margin: 0;
+	font-size: .96rem;
+	font-weight: 700;
+}
+.fpe-preset-hw {
+	font-size: .82rem;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.fpe-preset-examples {
+	font-size: .78rem;
+	opacity: .78;
+}
+.fpe-preset-specs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .35rem;
+	margin-top: .3rem;
+}
+.fpe-preset-foot {
+	padding-top: .55rem;
+	border-top: 1px solid var(--border-color-medium, #8884);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-presets-card {
+	background: var(--fpe-surface);
+	border: 1px solid var(--fpe-border);
+	border-radius: var(--fpe-radius-md);
+	box-shadow: var(--fpe-shadow-sm);
+	padding: 1rem 1.15rem;
+	margin-bottom: 1rem;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-tile {
+	background: var(--fpe-surface-subtle);
+	border: 1px solid var(--fpe-border-strong);
+	transition: border-color .15s ease, box-shadow .15s ease;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-tile.is-active {
+	border-color: var(--fpe-accent);
+	box-shadow: 0 0 0 1px var(--fpe-accent-soft);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-title {
+	color: var(--fpe-text);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-hw {
+	color: var(--fpe-text);
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-examples {
+	color: var(--fpe-text-muted);
+	opacity: 1;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-foot {
+	border-top-color: var(--fpe-border);
+}

@@ -6,12 +6,16 @@ Flow Policy Engine ships with conservative defaults (`native_workers '1'`, `flow
 
 ## Quick-Reference Hardware Profiles
 
-| Profile | Typical Hardware | Link Speed | `native_workers` | `flow_limit` | `native_ring_blocks` | `native_ring_retire_ms` | `early_marking` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Baseline ARM64** | 2–4 cores, 256–512 MiB RAM | Up to 500 Mbps | `1` | `8192` | default (`16`) | default (`10`) | `0` (or `1` if BTF available) |
-| **High-Power ARM64** | 4–8 cores (e.g. RK3588), 2–8 GiB RAM | 1–2.5 Gbps | `2`–`4` | `16384` | `32`–`64` | `5`–`8` | `1` (if BTF available) |
-| **x86_64 Multi-Gig** | 4–8+ cores (N100/N305/i3+), 4–16 GiB RAM | 2.5–10 Gbps | `4`–`8` | `32768`–`65536` | `64`–`128` | `4`–`8` | `1` (if BTF available) |
+All three profiles are available as one-click presets under **LuCI → Flow Policy Engine → Settings → Hardware Performance Profile** (automatically adapting `early_marking` and `native_conntrack_mode` to your kernel's detected capabilities while preserving your interfaces and rules):
 
+| Profile | Typical Hardware | Link Speed | `native_workers` | `flow_limit` | `native_ring_blocks` | `native_ring_retire_ms` | `early_marking` | `native_recent_flows` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Compact Router** | 2–4 cores, 256–512 MiB RAM (OpenWrt One, Flint 2, RPi 4) | Up to 500 Mbps | `1` | `8192` | — *(1 worker)* | — *(1 worker)* | `0` | `256` |
+| **Performance Router** | 4–8 cores, 2–8 GiB RAM (NanoPi R6S, Orange Pi 5, RPi 5) | 1–2.5 Gbps | `2` | `16384` | `32` | `6` | `1` *(if BTF available)* | `256` |
+| **Multi-Gig Appliance** | 4–8+ cores, 4–16 GiB RAM (N100, N305, mini-PCs) | 2.5–10 Gbps | `4` | `32768` | `64` | `4` | `1` *(if BTF available)* | `512` |
+
+> **Parallel defaults:** `native_ring_blocks` (default `16`) and `native_ring_retire_ms` (default `20` ms) apply when `native_workers` is `2`–`8`.
+>
 > **Rule of thumb:** Always leave dedicated CPU cores for NIC IRQs, `NET_RX`/`NET_TX` softirqs, and CAKE SQM shaping. Never pin FPE workers onto the same cores handling your WAN/LAN NIC interrupts or CAKE qdiscs.
 
 ---

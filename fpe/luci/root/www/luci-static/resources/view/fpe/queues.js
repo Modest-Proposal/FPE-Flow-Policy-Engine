@@ -247,7 +247,7 @@ return view.extend({
 		const liveControls = E('div', { class: 'fpe-queue-live' }, [liveBadge, pauseBtn]);
 
 		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=40') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=41') }),
 			E('h2', {}, _('Queue Statistics')),
 			workspace.navigation('queues'),
 			E('div', { class: 'cbi-section fpe-tools fpe-queue-toolbar' }, [modeGroup, detailsToggle, liveControls]),

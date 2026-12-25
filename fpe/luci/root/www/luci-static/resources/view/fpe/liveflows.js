@@ -2189,7 +2189,7 @@ return view.extend({
             return items.length ? E('section', { class: 'fpe-readiness-stack', 'aria-label': 'System readiness' }, items) : E('div', { hidden: true });
         })();
         const root = E('div',{'class':'afe fpe-ui'},[
-            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=40')}),
+            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=41')}),
             text('h2','Live Flows'),
             liveNav,
             liveReadiness,

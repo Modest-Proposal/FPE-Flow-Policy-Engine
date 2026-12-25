@@ -212,12 +212,20 @@ async function main() {
 	assert.strictEqual(matchStarter(ps5HttpsDl), undefined, 'HTTPS port 443 game store/patch flow must not match Online Gaming (CS4)');
 	assert.strictEqual(matchStarter(ps5Realtime)?.name, 'Online Gaming', 'Real-time non-80/443 Game flow must still match Online Gaming');
 
-	// 10. queues.js auto-polls via poll, exposes explicit mode & details toggles, and uses ?v=40+
+	// 10. queues.js auto-polls via poll, exposes explicit mode & details toggles, and uses ?v=41+
 	assert(queuesSrc.includes("'require poll';"), 'queues.js must require poll for auto-updates');
 	assert(queuesSrc.includes('data-queue-mode') && queuesSrc.includes('fpe-queue-toggle'),
 		'queues.js must expose explicit mode toggle and Extra details toggle');
 
-	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page, queues auto-poll/toggles, starter policy gaming port guard).');
+	// 11. settings.js exposes Hardware Performance Profile presets and keeps DPI runtime / limits visible in Basic mode
+	assert(settingsSrc.includes('Compact Router') && settingsSrc.includes('Performance Router') && settingsSrc.includes('Multi-Gig Appliance'),
+		'settings.js must define the 3 hardware performance profiles');
+	assert(!settingsSrc.includes("runtimeSection.classList.add('fpe-advanced-only')"),
+		'settings.js must not hide FPE DPI runtime behind Basic/Advanced mode');
+	assert(!settingsSrc.includes("nativeInspection.classList.add('fpe-advanced-only')"),
+		'settings.js must not hide Native libnDPI inspection behind Basic/Advanced mode');
+
+	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page, queues auto-poll/toggles, starter policy gaming port guard, settings presets/visibility).');
 }
 
 main().catch(err => {
