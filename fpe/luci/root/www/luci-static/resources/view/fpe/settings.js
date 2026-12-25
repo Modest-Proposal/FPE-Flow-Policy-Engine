@@ -716,8 +716,8 @@ return view.extend({
 				this.refreshMetrics?.();
 		});
 		const root = E('div', { class: 'fpe-ui fpe-settings' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=39') }),
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=39') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=40') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=40') }),
 			E('h2', {}, _('FPE Settings')), workspace.navigation('settings'), settingsDefaults, this.performancePanel, this.body
 		]);
 		preferences.applyUiState?.(root);

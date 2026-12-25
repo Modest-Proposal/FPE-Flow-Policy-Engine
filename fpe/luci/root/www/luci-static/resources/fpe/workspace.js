@@ -34,7 +34,9 @@ const STARTER_POLICY = {
 		] },
 		{ name: 'Online Gaming', priority: 30, dscp: 32, match: 'all', when: [
 			{ path: '/category', op: 'ieq', value: 'Game' },
-			{ path: '/app_name', op: 'ieq', value: 'Steam', negate: true }
+			{ path: '/app_name', op: 'ieq', value: 'Steam', negate: true },
+			{ path: '/other_port', op: 'eq', value: 80, negate: true },
+			{ path: '/other_port', op: 'eq', value: 443, negate: true }
 		] },
 		{ name: 'Video Conferencing', priority: 40, dscp: 34, match: 'any', when: [
 			{ path: '/app_name', op: 'ieq', value: 'Zoom' },
@@ -1364,7 +1366,7 @@ function build(view, flow, draft, options = {}) {
 		...(organization?[organization.panel]:[]),
 		ruleToolbar,tagControls,starterBox,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
 		formBox,result,policyTools,reviewer.panel);
-	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=39')}),pageHeading,nav,editor,devicePage,help);
+	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=40')}),pageHeading,nav,editor,devicePage,help);
 	organization?.update(rules);
 	setSample(flow);renderConditions();renderRules();show();enforcementState();
 	result.textContent=savedPolicy.error;

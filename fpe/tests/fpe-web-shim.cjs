@@ -274,21 +274,25 @@ function mockRPC(object, method) {
 			});
 			return { policy: pol, revision: pol };
 		}
-		case 'queue_stats':
+	case 'queue_stats': {
+			mockRPC._qCalls = (mockRPC._qCalls || 0) + 1;
+			const step = mockRPC._qCalls;
+			const delta = (step - 1) * 250000;
 			return {
-				sampled: 1000.5,
+				sampled: 1000 + step * 2,
 				queues: [{
 					device: 'eth0', ifindex: 2, kind: 'cake', handle: '8001:', parent: 'root',
-					mode: 'diffserv4', ingress_from: [], bytes: 102400, packets: 200, drops: 1, backlog: 0,
+					mode: 'diffserv4', ingress_from: [], bytes: 102400 + delta, packets: 200 + (step - 1) * 200, drops: 1, backlog: 0,
 					tins: [
 						{ sent_bytes: 1000, sent_packets: 10, drops: 0, ecn_mark: 0, backlog_bytes: 0, avg_delay_us: 100, peak_delay_us: 200, base_delay_us: 50, target_us: 5000, threshold_rate: 1000000 },
-						{ sent_bytes: 50000, sent_packets: 100, drops: 1, ecn_mark: 0, backlog_bytes: 0, avg_delay_us: 300, peak_delay_us: 600, base_delay_us: 50, target_us: 5000, threshold_rate: 5000000 },
+						{ sent_bytes: 50000 + delta, sent_packets: 100 + (step - 1) * 200, drops: 1, ecn_mark: 0, backlog_bytes: 0, avg_delay_us: 300, peak_delay_us: 600, base_delay_us: 50, target_us: 5000, threshold_rate: 5000000 },
 						{ sent_bytes: 30000, sent_packets: 50, drops: 0, ecn_mark: 0, backlog_bytes: 0, avg_delay_us: 200, peak_delay_us: 400, base_delay_us: 50, target_us: 5000, threshold_rate: 3000000 },
 						{ sent_bytes: 21400, sent_packets: 40, drops: 0, ecn_mark: 0, backlog_bytes: 0, avg_delay_us: 80, peak_delay_us: 120, base_delay_us: 50, target_us: 5000, threshold_rate: 2000000 }
 					]
 				}],
-				cake_mq: [], other_qdiscs: [], topology_partial: false, queues_truncated: false
+				cake_mq: [], other_qdiscs: ['fq_codel', 'mq'], topology_partial: false, queues_truncated: false
 			};
+		}
 		case 'settings':
 			return {
 				config: { fpe: { enabled: '1', wan: '', wan_hint: '', zone: '0', flow_limit: '8192', mark_ttl: '300', retention: '1', retention_seconds: '15', backend: 'tc-bpf' } },
@@ -471,7 +475,7 @@ async function testRoute(pathname, expectedHeading) {
 	for (const href of navHrefs) {
 		assert(href && !href.startsWith('/admin/'), `${pathname}: unmapped LuCI nav href "${href}"`);
 	}
-	return { rpcCalls, renderedText, navHrefs };
+	return { rpcCalls, renderedText, navHrefs, main };
 }
 
 async function main() {
@@ -488,9 +492,25 @@ async function main() {
 	assert(rules.renderedText.includes('Quick templates:'), 'Rules must render Quick Rule Templates');
 	assert(rules.navHrefs.includes('/queues'), 'Rules nav must link Queues to /queues');
 
+	mockRPC._qCalls = 0;
 	const queues = await testRoute('/queues', 'Queue Statistics');
-	assert(queues.rpcCalls.includes('luci.fpe:queue_stats'), 'Queues must call luci.fpe:queue_stats');
+	assert(queues.rpcCalls.filter(c => c === 'luci.fpe:queue_stats').length >= 2, 'Queues must auto-sample live rate without clicking Refresh');
 	assert(queues.renderedText.includes('eth0'), 'Queues must render mocked eth0 CAKE card');
+	assert(queues.renderedText.includes('Mbit/s'), 'Queues must default to Live rate mode');
+	assert(!queues.renderedText.includes('% share'), 'Queues Live rate mode must not switch to % share');
+	assert(!queues.renderedText.includes('Other qdiscs detected'), 'Queues must hide extra qdisc clutter until Extra details is enabled');
+	assert(!queues.renderedText.includes('ECN 0'), 'Queues must hide Drops/ECN badges until Extra details is enabled');
+	const shareBtn = queues.main.querySelector('[data-queue-mode="share"]');
+	assert(shareBtn, 'Queues must provide Total share mode toggle');
+	shareBtn.click();
+	assert(queues.main.textContent.includes('% share'), 'Switching to Total share must immediately render % share');
+	assert(!queues.main.textContent.includes('Mbit/s · '), 'Total share mode must not show Mbit/s · pps rate');
+	const detailsCheck = queues.main.querySelector('[data-queue-details-toggle="1"]');
+	assert(detailsCheck, 'Queues must provide Extra details toggle');
+	detailsCheck.checked = true;
+	detailsCheck.dispatchEvent({ type: 'change' });
+	assert(queues.main.textContent.includes('ECN 0'), 'Enabling Extra details must show Drops/ECN badges');
+	assert(queues.main.textContent.includes('Other qdiscs detected'), 'Enabling Extra details must show other qdiscs notice');
 
 	const settings = await testRoute('/settings', 'FPE Settings');
 	assert(settings.rpcCalls.includes('luci.fpe:settings'), 'Settings must call luci.fpe:settings');

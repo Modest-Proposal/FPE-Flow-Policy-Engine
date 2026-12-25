@@ -30,7 +30,9 @@
       "match": "all",
       "when": [
         { "path": "/category", "op": "ieq", "value": "Game" },
-        { "path": "/app_name", "op": "ieq", "value": "Steam", "negate": true }
+        { "path": "/app_name", "op": "ieq", "value": "Steam", "negate": true },
+        { "path": "/other_port", "op": "eq", "value": 80, "negate": true },
+        { "path": "/other_port", "op": "eq", "value": 443, "negate": true }
       ]
     },
     {

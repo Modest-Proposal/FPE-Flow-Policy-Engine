@@ -2,12 +2,27 @@
 'use strict';
 'require view';
 'require rpc';
+'require poll';
 'require fpe.cake as cake';
 'require fpe.workspace as workspace';
 'require fpe.preferences as preferences';
 
 const snapshot = rpc.declare({ object: 'luci.fpe', method: 'queue_stats' });
 const counters = ['sent_bytes', 'sent_packets', 'drops', 'ecn_mark'];
+const POLL_SECONDS = 2;
+const MODE_KEY = 'fpe-queues-mode';
+const DETAILS_KEY = 'fpe-queues-details';
+
+function readPref(key, fallback) {
+	try {
+		const value = localStorage.getItem(key);
+		return value == null ? fallback : value;
+	} catch { return fallback; }
+}
+
+function writePref(key, value) {
+	try { localStorage.setItem(key, value); } catch {}
+}
 
 function compatible(previous, next, keys) {
 	return previous && keys.every(key => previous[key] == null && next[key] == null ||
@@ -32,6 +47,13 @@ function fmt(value, unit, decimals = 0) {
 	const text = decimals === 0 ? Math.round(value).toLocaleString() : value.toFixed(decimals);
 	return text + (unit ? ' ' + unit : '');
 }
+
+function fmtPps(value) {
+	if (!Number.isFinite(value)) return '—';
+	if (value > 0 && value < 10) return value.toFixed(1);
+	return Math.round(value).toLocaleString();
+}
+
 function fmtHandle(handle) {
 	return handle ? String(handle).replace(/:$/, '') : '—';
 }
@@ -60,13 +82,14 @@ function tinStyle(mode, index) {
 			{ pill: 'fpe-pill-voice', bar: 'fpe-tin-bar-voice', short: _('Voice') }
 		])[index] || { pill: 'fpe-pill-best-effort', bar: 'fpe-tin-bar-best-effort', short: cake.tinLabel(mode, index) };
 	}
-	if (index === 0) return { pill: 'fpe-pill-bulk', bar: 'fpe-tin-bar-bulk', short: cake.tinLabel(mode, index) };
-	if (index >= 6) return { pill: 'fpe-pill-voice', bar: 'fpe-tin-bar-voice', short: cake.tinLabel(mode, index) };
-	if (index >= 3) return { pill: 'fpe-pill-video', bar: 'fpe-tin-bar-video', short: cake.tinLabel(mode, index) };
-	return { pill: 'fpe-pill-best-effort', bar: 'fpe-tin-bar-best-effort', short: cake.tinLabel(mode, index) };
+	const label = cake.tinLabel(mode, index).replace(/\s+\(T\d+\)$/, '');
+	if (index === 0) return { pill: 'fpe-pill-bulk', bar: 'fpe-tin-bar-bulk', short: label };
+	if (index >= 6) return { pill: 'fpe-pill-voice', bar: 'fpe-tin-bar-voice', short: label };
+	if (index >= 3) return { pill: 'fpe-pill-video', bar: 'fpe-tin-bar-video', short: label };
+	return { pill: 'fpe-pill-best-effort', bar: 'fpe-tin-bar-best-effort', short: label };
 }
 
-function renderQueueCard(q, old, elapsed) {
+function renderQueueCard(q, old, elapsed, displayMode, showDetails) {
 	const valid = q.ifindex && elapsed > 0 && elapsed <= 60 && compatible(old, q, ['bytes', 'packets', 'drops']) &&
 		q.tins.every((tin, i) => compatible(old.tins[i], tin, counters));
 	const direction = q.ingress_from.length ? _('Ingress redirect from %s').format(q.ingress_from.join(', ')) :
@@ -82,51 +105,80 @@ function renderQueueCard(q, old, elapsed) {
 	const totalMbps = tinEntries.reduce((sum, e) => sum + (e.mbps != null && e.mbps > 0 ? e.mbps : 0), 0);
 	const totalBytes = q.tins.reduce((sum, t) => sum + (Number.isFinite(t.sent_bytes) ? t.sent_bytes : 0), 0);
 	const displayOrder = (q.mode === 'diffserv3' || q.mode === 'diffserv4') ? [...tinEntries].reverse() : tinEntries;
+	const headerTotal = displayMode === 'rate'
+		? (valid ? _('%s Mbit/s').format(fmt(totalMbps, '', 2)) : _('Sampling…'))
+		: fmtBytes(q.bytes);
 
 	const tinNodes = q.tins.length ? displayOrder.map(({ tin, index, mbps, pps }) => {
 		const style = tinStyle(q.mode, index);
-		const pct = mbps != null && totalMbps > 0 ? Math.min(100, Math.round(mbps * 100 / totalMbps)) :
-			totalBytes > 0 && Number.isFinite(tin.sent_bytes) ? Math.min(100, Math.round(tin.sent_bytes * 100 / totalBytes)) : 0;
-		const rateText = mbps != null ?
-			_('%s Mbit/s · %s pps').format(fmt(mbps, '', 2), fmt(pps, '', 1)) :
-			_('%s%% share').format(pct);
+		const sharePct = totalBytes > 0 && Number.isFinite(tin.sent_bytes)
+			? Math.min(100, Math.round(tin.sent_bytes * 100 / totalBytes)) : 0;
+		let pct, metricText;
+		if (displayMode === 'rate') {
+			if (mbps != null) {
+				pct = totalMbps > 0 ? Math.min(100, Math.round(mbps * 100 / totalMbps)) : 0;
+				metricText = _('%s Mbit/s · %s pps').format(fmt(mbps, '', 2), fmtPps(pps));
+			} else {
+				pct = 0;
+				metricText = _('Sampling…');
+			}
+		} else {
+			pct = sharePct;
+			metricText = _('%s%% share').format(sharePct);
+		}
 		const drops = Number.isFinite(tin.drops) ? tin.drops : 0;
 		const ecn = Number.isFinite(tin.ecn_mark) ? tin.ecn_mark : 0;
+		const avgText = _('Avg %s ms').format(fmt(ms(tin.avg_delay_us), '', 2));
+		const footerNodes = showDetails ? [
+			E('div', { class: 'fpe-tin-counters' }, _('%s · %s pkts · %s').format(
+				fmtBytes(tin.sent_bytes), fmt(tin.sent_packets), avgText)),
+			E('div', { class: 'fpe-tin-badges-row' }, [
+				E('span', { class: 'fpe-badge' + (drops > 0 ? ' fpe-badge-drop' : '') }, _('Drops %s').format(fmt(drops))),
+				E('span', { class: 'fpe-badge' + (ecn > 0 ? ' fpe-badge-ecn' : '') }, _('ECN %s').format(fmt(ecn))),
+				E('span', { class: 'fpe-badge' }, _('Backlog %s').format(fmt(tin.backlog_bytes, _('B'))))
+			])
+		] : [
+			E('div', { class: 'fpe-tin-counters' }, avgText)
+		];
 		return E('div', { class: 'fpe-tin-row' }, [
 			E('div', { class: 'fpe-tin-row-top' }, [
-				E('span', { class: 'fpe-pill ' + style.pill }, style.short),
-				E('span', { class: 'fpe-tin-rate' }, rateText)
+				E('span', { class: 'fpe-pill ' + style.pill, title: style.short }, style.short),
+				E('span', { class: 'fpe-tin-rate' }, metricText)
 			]),
 			E('div', { class: 'fpe-tin-bar', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, [
-				E('div', { class: 'fpe-tin-bar-fill ' + style.bar, style: 'width:' + pct + '%' })
+				E('div', {
+					class: 'fpe-tin-bar-fill ' + style.bar,
+					'data-active': pct > 0 ? 'true' : 'false',
+					style: 'width:' + pct + '%'
+				})
 			]),
-			E('div', { class: 'fpe-tin-stats' }, [
-				E('span', {}, _('%s · %s pkts · Avg %s ms').format(
-					fmtBytes(tin.sent_bytes), fmt(tin.sent_packets), fmt(ms(tin.avg_delay_us), '', 2))),
-				E('span', { class: 'fpe-tin-badges' }, [
-					E('span', { class: 'fpe-badge' + (drops > 0 ? ' fpe-badge-drop' : '') }, _('Drops %s').format(fmt(drops))),
-					E('span', { class: 'fpe-badge' + (ecn > 0 ? ' fpe-badge-ecn' : '') }, _('ECN %s').format(fmt(ecn)))
-				])
-			])
+			...footerNodes
 		]);
 	}) : [E('p', { class: 'fpe-annotation' }, _('Per-tin statistics are unavailable.'))];
 
-	return E('article', { class: 'fpe-queue-card' }, [
-		E('div', { class: 'fpe-queue-card-head' }, [
-			E('div', {}, [
-				E('h3', { class: 'fpe-queue-card-title' }, [
-					q.device + ' · ' + (q.mode || _('CAKE')),
-					...(q.wash ? [' ', E('span', { class: 'fpe-pill fpe-pill-shadowed', title: _('CAKE wash zeroes incoming DSCP marks before shaping. Set nowash in SQM/CAKE so FPE marks reach CAKE tins.') }, _('DSCP wash active'))] : [])
-				]),
-				E('div', { class: 'fpe-queue-card-meta' }, direction + ' · ' + _('Handle %s').format(fmtHandle(q.handle)))
+	const headChildren = [
+		E('div', { class: 'fpe-queue-card-head-top' }, [
+			E('h3', { class: 'fpe-queue-card-title' }, [
+				q.device + ' · ' + (q.mode || _('CAKE')),
+				...(q.wash ? [' ', E('span', { class: 'fpe-pill fpe-pill-shadowed', title: _('CAKE wash zeroes incoming DSCP marks before shaping. Set nowash in SQM/CAKE so FPE marks reach CAKE tins.') }, _('DSCP wash active'))] : [])
 			]),
-			E('div', { class: 'fpe-queue-summary' }, [
-				E('span', {}, fmtBytes(q.bytes)),
-				E('span', {}, _('%s pkts').format(fmt(q.packets))),
-				E('span', {}, _('Drops %s').format(fmt(q.drops))),
-				E('span', {}, _('Backlog %s').format(fmt(q.backlog, _('B'))))
-			])
+			E('span', { class: 'fpe-queue-card-total' }, headerTotal)
 		]),
+		E('div', { class: 'fpe-queue-card-meta' }, showDetails
+			? direction + ' · ' + _('Handle %s').format(fmtHandle(q.handle))
+			: direction)
+	];
+	if (showDetails) {
+		headChildren.push(E('div', { class: 'fpe-queue-summary' }, [
+			E('span', {}, fmtBytes(q.bytes)),
+			E('span', {}, _('%s pkts').format(fmt(q.packets))),
+			E('span', {}, _('Drops %s').format(fmt(q.drops))),
+			E('span', {}, _('Backlog %s').format(fmt(q.backlog, _('B'))))
+		]));
+	}
+
+	return E('article', { class: 'fpe-queue-card' }, [
+		E('div', { class: 'fpe-queue-card-head' }, headChildren),
 		E('div', { class: 'fpe-tin-list' }, tinNodes)
 	]);
 }
@@ -143,7 +195,7 @@ function renderQueueTable(q, old, elapsed) {
 			fmt(q.bytes), fmt(q.packets), fmt(q.drops), fmt(q.backlog, _('B')))
 	]);
 	if (!q.tins.length)
-		return E('section', { class: 'cbi-section fpe-card fpe-advanced-only' }, [heading, total, E('p', {}, _('Per-tin statistics are unavailable.'))]);
+		return E('section', { class: 'cbi-section fpe-card fpe-advanced-only fpe-queue-raw-table' }, [heading, total, E('p', {}, _('Per-tin statistics are unavailable.'))]);
 	const headers = [_('Tin'), _('Bytes'), _('Packets'), _('Rate (Mbit/s)'), _('Packets/s'), _('Drops'), _('ECN marks'),
 		_('Backlog (B)'), _('Average delay (ms)'), _('Peak delay (ms)'), _('Base delay (ms)'),
 		_('Target (ms)'), _('Threshold (Mbit/s)')];
@@ -157,7 +209,7 @@ function renderQueueTable(q, old, elapsed) {
 			fmt(ms(tin.peak_delay_us), '', 3), fmt(ms(tin.base_delay_us), '', 3), fmt(ms(tin.target_us), '', 3),
 			fmt(tin.threshold_rate == null ? null : tin.threshold_rate / 1e6, '', 3)]);
 	});
-	return E('section', { class: 'cbi-section fpe-card fpe-advanced-only' }, [heading, total,
+	return E('section', { class: 'cbi-section fpe-card fpe-advanced-only fpe-queue-raw-table' }, [heading, total,
 		E('div', { style: 'overflow-x:auto' }, E('table', { class: 'table fpe-queue-table' }, [
 			E('thead', {}, cells('th', headers)), E('tbody', {}, rows)
 		]))]);
@@ -168,54 +220,157 @@ return view.extend({
 	handleSave: null,
 	handleReset: null,
 	render() {
+		let displayMode = readPref(MODE_KEY, 'rate') === 'share' ? 'share' : 'rate';
+		let showDetails = readPref(DETAILS_KEY, '0') === '1';
+		let paused = false;
+		let inflight = false;
+		let latest = null;
+		let previous = null;
+		let lastError = null;
+		let initialTimer = null;
+
 		const note = E('p', { role: 'status', class: 'fpe-status' });
 		const cards = E('div', { class: 'fpe-queue-grid fpe-modern-only' });
 		const tables = E('div');
-		const refresh = E('button', { type: 'button', class: 'cbi-button cbi-button-action' }, _('Refresh'));
-		let previous;
-		refresh.addEventListener('click', async () => {
-			refresh.disabled = true;
-			note.textContent = _('Reading queue statistics…');
+
+		const rateBtn = E('button', { type: 'button', 'data-queue-mode': 'rate' }, _('Live rate'));
+		const shareBtn = E('button', { type: 'button', 'data-queue-mode': 'share' }, _('Total share'));
+		const modeGroup = E('div', { class: 'fpe-segmented', role: 'group', 'aria-label': _('Queue display mode') }, [rateBtn, shareBtn]);
+
+		const detailsInput = E('input', { type: 'checkbox', checked: showDetails, 'data-queue-details-toggle': '1' });
+		const detailsToggle = E('label', { class: 'fpe-queue-toggle' }, [detailsInput, E('span', {}, _('Extra details'))]);
+
+		const liveDot = E('span', { class: 'fpe-live-dot', 'aria-hidden': 'true' });
+		const liveText = E('span', {});
+		const liveBadge = E('span', { class: 'fpe-live-pill' }, [liveDot, liveText]);
+		const pauseBtn = E('button', { type: 'button', class: 'cbi-button' }, _('Pause'));
+		const liveControls = E('div', { class: 'fpe-queue-live' }, [liveBadge, pauseBtn]);
+
+		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=40') }),
+			E('h2', {}, _('Queue Statistics')),
+			workspace.navigation('queues'),
+			E('div', { class: 'cbi-section fpe-tools fpe-queue-toolbar' }, [modeGroup, detailsToggle, liveControls]),
+			note, cards, tables
+		]);
+
+		function syncControls() {
+			rateBtn.setAttribute('aria-pressed', String(displayMode === 'rate'));
+			shareBtn.setAttribute('aria-pressed', String(displayMode === 'share'));
+			detailsInput.checked = showDetails;
+			root.setAttribute('data-fpe-queue-details', showDetails ? 'on' : 'off');
+			liveBadge.classList.toggle('is-paused', paused);
+			liveText.textContent = paused ? _('Paused') : _('Live · %ds').format(POLL_SECONDS);
+			pauseBtn.textContent = paused ? _('Resume') : _('Pause');
+		}
+
+		function redraw() {
+			if (lastError) {
+				cards.replaceChildren();
+				tables.replaceChildren();
+				note.textContent = lastError;
+				return;
+			}
+			if (!latest) return;
+			const old = new Map((previous?.queues || []).map(q => [identity(q), q]));
+			const elapsed = latest.sampled - (previous?.sampled ?? latest.sampled);
+			cards.replaceChildren(...latest.queues.map(q => renderQueueCard(q, old.get(identity(q)), elapsed, displayMode, showDetails)));
+			tables.replaceChildren(...latest.queues.map(q => renderQueueTable(q, old.get(identity(q)), elapsed)));
+			const notices = [];
+			if (!latest.queues.length)
+				notices.push(_('No ordinary CAKE queues found.'));
+			if (latest.cake_mq?.length)
+				notices.push(_('CAKE-MQ aggregation is unavailable on: %s.').format(latest.cake_mq.join(', ')));
+			if (showDetails && latest.other_qdiscs?.length)
+				notices.push(_('Other qdiscs detected: %s.').format(latest.other_qdiscs.join(', ')));
+			if (latest.topology_partial || latest.queues_truncated)
+				notices.push(_('Discovery was incomplete.'));
+			note.textContent = notices.join(' ');
+		}
+
+		async function sampleNow() {
+			if (inflight) return;
+			inflight = true;
 			try {
 				const current = await snapshot();
 				if (!Array.isArray(current?.queues))
 					throw Error(current?.error || _('Queue statistics are unavailable.'));
-				const old = new Map((previous?.queues || []).map(q => [identity(q), q]));
-				const elapsed = current.sampled - (previous?.sampled ?? current.sampled);
-				cards.replaceChildren(...current.queues.map(q => renderQueueCard(q, old.get(identity(q)), elapsed)));
-				tables.replaceChildren(...current.queues.map(q => renderQueueTable(q, old.get(identity(q)), elapsed)));
-				const notices = [];
-				if (!current.queues.length)
-					notices.push(_('No ordinary CAKE queues found.'));
-				if (current.cake_mq.length)
-					notices.push(_('CAKE-MQ aggregation is unavailable on: %s.').format(current.cake_mq.join(', ')));
-				if (current.other_qdiscs.length)
-					notices.push(_('Other qdiscs detected: %s.').format(current.other_qdiscs.join(', ')));
-				if (current.topology_partial || current.queues_truncated)
-					notices.push(_('Discovery was incomplete.'));
-				if (current.queues.length && !notices.length)
-					notices.push(_('Snapshot updated.'));
-				note.textContent = notices.join(' ');
-				previous = current;
+				previous = latest;
+				latest = current;
+				lastError = null;
+				redraw();
 			} catch (error) {
 				previous = null;
-				cards.replaceChildren();
-				tables.replaceChildren();
-				note.textContent = error.message;
+				latest = null;
+				lastError = error.message || _('Queue statistics are unavailable.');
+				redraw();
 			} finally {
-				refresh.disabled = false;
+				inflight = false;
 			}
+		}
+
+		rateBtn.addEventListener('click', () => {
+			if (displayMode === 'rate') return;
+			displayMode = 'rate';
+			writePref(MODE_KEY, displayMode);
+			syncControls();
+			redraw();
 		});
-		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=39') }),
-			E('h2', {}, _('Queue Statistics')),
-			workspace.navigation('queues'),
-			E('p', { class: 'fpe-annotation' }, _('Read live CAKE counters from the kernel. Refresh within 60 seconds to calculate rates between two snapshots.')),
-			E('div', { class: 'cbi-section fpe-tools' }, [refresh]), note, cards, tables
-		]);
+		shareBtn.addEventListener('click', () => {
+			if (displayMode === 'share') return;
+			displayMode = 'share';
+			writePref(MODE_KEY, displayMode);
+			syncControls();
+			redraw();
+		});
+		detailsInput.addEventListener('change', () => {
+			showDetails = Boolean(detailsInput.checked);
+			writePref(DETAILS_KEY, showDetails ? '1' : '0');
+			syncControls();
+			redraw();
+		});
+		pauseBtn.addEventListener('click', () => {
+			paused = !paused;
+			syncControls();
+			if (!paused) sampleNow();
+		});
+
+		const pollQueues = () => {
+			if (!root.isConnected) {
+				if (initialTimer) {
+					clearTimeout(initialTimer);
+					initialTimer = null;
+				}
+				poll.remove(pollQueues);
+				document.removeEventListener('visibilitychange', onVisibility);
+				return;
+			}
+			if (!paused && !document.hidden) return sampleNow();
+		};
+		const onVisibility = () => {
+			if (!root.isConnected) {
+				poll.remove(pollQueues);
+				document.removeEventListener('visibilitychange', onVisibility);
+				return;
+			}
+			if (!document.hidden && !paused) sampleNow();
+		};
+
+		syncControls();
 		preferences.applyUiState(root);
 		requestAnimationFrame(() => {
-			if (root.isConnected) refresh.click();
+			if (!root.isConnected) return;
+			note.textContent = _('Reading queue statistics…');
+			document.addEventListener('visibilitychange', onVisibility);
+			poll.add(pollQueues, POLL_SECONDS);
+			sampleNow().then(() => {
+				if (root.isConnected && !paused && !document.hidden && !previous) {
+					initialTimer = setTimeout(() => {
+						initialTimer = null;
+						if (root.isConnected && !paused && !document.hidden) sampleNow();
+					}, 1000);
+				}
+			});
 		});
 		return root;
 	}

@@ -197,7 +197,27 @@ async function main() {
 	assert.strictEqual(cake.codeTin('diffserv3', 46), 2, 'diffserv3 EF -> tin 2 (Voice)');
 	assert.strictEqual(cake.codeTin('diffserv3', 48), 2, 'diffserv3 CS6 -> tin 2 (Voice)');
 
-	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page).');
+	// 9. Starter policy Online Gaming rule excludes HTTP/HTTPS (80/443) downloads while matching real-time games
+	const starterPath = path.resolve(__dirname, '../policies/default-starter.json');
+	const exampleStarterPath = path.resolve(__dirname, '../../examples/starter-policy.json');
+	const starterJson = JSON.parse(fs.readFileSync(starterPath, 'utf8'));
+	const exampleStarterJson = JSON.parse(fs.readFileSync(exampleStarterPath, 'utf8'));
+	assert.deepStrictEqual(starterJson, exampleStarterJson, 'default-starter.json and examples/starter-policy.json must stay in sync');
+	const starterRules = flowrules.fromPolicy(starterJson);
+	const ps5HttpDl = { category: 'Game', app_name: 'Playstation', other_port: 80, ip_protocol: 6 };
+	const ps5HttpsDl = { category: 'Game', app_name: 'Playstation', other_port: 443, ip_protocol: 6 };
+	const ps5Realtime = { category: 'Game', app_name: 'Playstation', other_port: 3478, ip_protocol: 17 };
+	const matchStarter = flow => starterRules.find(r => flowrules.test(r, flow) === true);
+	assert.strictEqual(matchStarter(ps5HttpDl), undefined, 'HTTP port 80 game CDN download must not match Online Gaming (CS4)');
+	assert.strictEqual(matchStarter(ps5HttpsDl), undefined, 'HTTPS port 443 game store/patch flow must not match Online Gaming (CS4)');
+	assert.strictEqual(matchStarter(ps5Realtime)?.name, 'Online Gaming', 'Real-time non-80/443 Game flow must still match Online Gaming');
+
+	// 10. queues.js auto-polls via poll, exposes explicit mode & details toggles, and uses ?v=40+
+	assert(queuesSrc.includes("'require poll';"), 'queues.js must require poll for auto-updates');
+	assert(queuesSrc.includes('data-queue-mode') && queuesSrc.includes('fpe-queue-toggle'),
+		'queues.js must expose explicit mode toggle and Extra details toggle');
+
+	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page, queues auto-poll/toggles, starter policy gaming port guard).');
 }
 
 main().catch(err => {
