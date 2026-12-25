@@ -71,7 +71,7 @@ jobs:
                 LUCI=true
                 WEB=true
                 ;;
-              fpe/luci/*|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs|fpe/tests/onboarding-and-l3-rpc.cjs)
+              fpe/luci/*|fpe/openwrt/feed/index.html|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs|fpe/tests/onboarding-and-l3-rpc.cjs|fpe/tests/native-recent-flows.cjs|fpe/tests/native-global-flows.cjs|fpe/tests/native-observed-dscp.cjs)
                 LUCI=true
                 ;;
               fpe/web/*|fpe/dist/fpe-web.service)
@@ -119,7 +119,7 @@ jobs:
             node --check "$f"
           done
           python3 fpe/tests/luci-acl-scope.py
-          for t in luci-polish-unit.cjs ruleaudit.cjs rule-priorities-unit.cjs evidence-module.cjs ordered-preview.cjs fpe-web-shim.cjs onboarding-and-l3-rpc.cjs; do
+          for t in luci-polish-unit.cjs ruleaudit.cjs rule-priorities-unit.cjs evidence-module.cjs ordered-preview.cjs fpe-web-shim.cjs onboarding-and-l3-rpc.cjs native-recent-flows.cjs native-global-flows.cjs native-observed-dscp.cjs; do
             node "fpe/tests/$t"
           done
 
@@ -264,25 +264,34 @@ jobs:
           cat SHA256SUMS-*.txt | sort -k2,2 -u > linux-sums.txt
           rm -f SHA256SUMS-*.txt
 
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" *.tar.gz *.deb \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes || true
+          fi
+          gh release upload "${GITHUB_REF_NAME}" *.tar.gz *.deb --clobber --repo "${GITHUB_REPOSITORY}"
+
+          # Optimistic merge + post-upload verification loop prevents concurrent clobbering with openwrt-apk.yml.
+          for attempt in 1 2 3 4; do
+            rm -f SHA256SUMS.txt verify-sums.txt base-sums.txt
             if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null; then
-              # Preserve non-Linux checksums (e.g. OpenWrt APKs) and replace updated Linux entries
               awk 'NR==FNR { seen[$2]=1; next } !($2 in seen)' linux-sums.txt SHA256SUMS.txt > base-sums.txt
               cat base-sums.txt linux-sums.txt | sort -k2,2 -u > SHA256SUMS.txt
-              rm -f base-sums.txt
             else
               sort -k2,2 -u linux-sums.txt > SHA256SUMS.txt
             fi
-            rm -f linux-sums.txt
-            gh release upload "${GITHUB_REF_NAME}" *.tar.gz *.deb SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
-          else
-            sort -k2,2 -u linux-sums.txt > SHA256SUMS.txt
-            rm -f linux-sums.txt
-            gh release create "${GITHUB_REF_NAME}" *.tar.gz *.deb SHA256SUMS.txt \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes
-          fi
+            gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
+            sleep 2
+            if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --output verify-sums.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null && \
+               [ -z "$(comm -23 <(sort linux-sums.txt) <(sort verify-sums.txt))" ]; then
+              mv verify-sums.txt SHA256SUMS.txt
+              break
+            fi
+            [ "${attempt}" -lt 4 ] || { echo "ERROR: SHA256SUMS.txt merge verification failed after 4 attempts" >&2; exit 1; }
+            sleep $((attempt * 2))
+          done
+          rm -f linux-sums.txt base-sums.txt verify-sums.txt
 
           echo "=== Final SHA256SUMS.txt ==="
           cat SHA256SUMS.txt

@@ -5,6 +5,17 @@
 // Linux v6.12 sch_cake.c DSCP tables. Convert scheduler indices to
 // tc JSON order with the same tin_order used when CAKE dumps statistics.
 const modes = {
+	diffserv3: {
+		order: [1, 0, 2],
+		names: ['Bulk', 'Best Effort', 'Voice'],
+		graph: ['BK', 'BE', 'VO'],
+		table: [
+			0,1,0,0,2,0,0,0, 1,0,0,0,0,0,0,0,
+			0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+			0,0,0,0,0,0,0,0, 0,0,0,0,2,0,2,0,
+			2,0,0,0,0,0,0,0, 2,0,0,0,0,0,0,0
+		]
+	},
 	diffserv4: {
 		order: [1, 0, 2, 3],
 		names: ['Bulk', 'Best Effort', 'Video', 'Voice'],

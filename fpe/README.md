@@ -71,7 +71,7 @@ The supplied UCI profile is disabled by default and defaults to `dpi_source='nat
 
 - **Flow offloading must be disabled:** Set `flow_offloading=0` and `flow_offloading_hw=0` in `/etc/config/firewall`. Offloaded flows bypass Linux TC ingress and `AF_PACKET`, preventing both DPI classification and DSCP marking.
 - **Shaper companions:** `sqm-scripts` (`layer_cake.qos` with `nowash` in `eqdisc_opts`/`iqdisc_opts`) is the simplest drop-in companion. FPE can also work alongside QoS managers such as `qosmate` or `qosify` when they are configured not to interfere with FPE's marking (keep CAKE wash off, disable conflicting DSCP/nftables/`ctinfo` remarking rules, and avoid configurations that flush or replace FPE's `clsact`/TCX hooks).
-- **Hardware & RAM target:** Recommended for 64-bit ARM (`aarch64`) or `x86_64` routers with **256 MiB+ RAM** (~18–31 MiB RSS for 1–2 workers; Recent Flows automatically caps or disables itself under low-memory conditions).
+- **Hardware & RAM target:** Recommended for 64-bit ARM (`aarch64_generic`, `aarch64_cortex-a53` / MediaTek Filogic & IPQ807x, `aarch64_cortex-a72` / Raspberry Pi 4, `aarch64_cortex-a76` / Raspberry Pi 5) or `x86_64` routers with **256 MiB+ RAM** (~18–31 MiB RSS for 1–2 workers; Recent Flows automatically caps or disables itself under low-memory conditions).
 - **Dynamic WAN / PPPoE reconnects:** `service_triggers` registers `interface.*.up` procd reload triggers for watched WAN/PPPoE interfaces so TC BPF hooks automatically reattach after PPPoE redials or interface bounces.
 - **`sysupgrade` survival:** `/etc/config/fpe` (`conffiles`) and `/etc/fpe/` (`/lib/upgrade/keep.d/fpe`, preserving `policy.json` and any custom profiles) are automatically backed up across OpenWrt `sysupgrade`.
 
@@ -100,6 +100,19 @@ make package/fpe/compile package/luci-app-fpe/compile
 
 `fpe/openwrt/Makefile` downloads and verifies the pinned upstream `ntop/nDPI` archive (`c8443f9747efa204fe8673f1fae99f462267d1f5`, SHA-256 `866b0bca45051de17dea2c7ab097033ed3499ab2f59ad99cd85bdef45ac89b76`), builds static `libndpi.a` (`--with-only-libndpi`), and installs `/usr/share/fpe/LICENSE`, `/usr/share/fpe/THIRD-PARTY-NOTICES.md`, `/usr/share/fpe/COPYING-nDPI`, and `/usr/share/fpe/ndpi-provenance.txt`. To reuse a prebuilt pinned `libnDPI` prefix in the SDK or CI, pass `FPE_NATIVE_DPI_PREFIX=/path/to/ndpi-install` containing matching `share/fpe/COPYING-nDPI` and `share/fpe/ndpi-provenance.txt` (metadata checks confirm declared source identity, not cryptographic re-verification of prebuilt library contents).
 
+### OpenWrt 25.12 Build Index (Choosing the Right APK)
+
+The signed feed (`setup.sh`) detects your router's architecture automatically via `/etc/apk/arch`. For manual APK downloads, run `cat /etc/apk/arch` on the router and match it directly — **do not pick by CPU core marketing name**. Heterogeneous big.LITTLE SoCs such as the NanoPi R6S (RK3588S: A76+A55) and NanoPi R4S (RK3399: A72+A53) use `aarch64_generic`, *not* `aarch64_cortex-a76` or `aarch64_cortex-a72`.
+
+| `/etc/apk/arch` | OpenWrt Targets | Example Hardware | Release Package |
+| --- | --- | --- | --- |
+| `aarch64_generic` | `rockchip/armv8`, `armsr/armv8`, big.LITTLE & generic ARM64 | NanoPi R4S / R5S / R6S, Orange Pi 5, ARM64 VMs | `fpe-*-openwrt-aarch64_generic.apk` |
+| `aarch64_cortex-a53` | `mediatek/filogic`, `qualcommax/ipq807x`, `ipq60xx` | OpenWrt One, GL.iNet Flint 2, Banana Pi R3/R4, E8450 | `fpe-*-openwrt-aarch64_cortex-a53.apk` |
+| `aarch64_cortex-a72` | `bcm27xx/bcm2711`, `mvebu/cortexa72` | Raspberry Pi 4 / CM4, Ten64 | `fpe-*-openwrt-aarch64_cortex-a72.apk` |
+| `aarch64_cortex-a76` | `bcm27xx/bcm2712` | Raspberry Pi 5 / CM5 (homogeneous A76 only) | `fpe-*-openwrt-aarch64_cortex-a76.apk` |
+| `x86_64` | `x86/64` | Intel/AMD mini-PCs (N100, J4125), x86_64 VMs | `fpe-*-openwrt-x86_64.apk` |
+| `noarch` (all) | All OpenWrt 25.12+ targets | LuCI web interface (install with matching `fpe`) | `luci-app-fpe-*-openwrt-all.apk` |
+
 ### Clean install, upgrade, rollback, and stock QEMU verification
 
 - **Signed OpenWrt 25.12 `apk` feed (recommended):**
@@ -120,6 +133,15 @@ make package/fpe/compile package/luci-app-fpe/compile
   ```
   Then open **LuCI → Network → Flow Policy Engine** and click **Enable & Start FPE** (or configure `fpe.main`, run `/etc/init.d/fpe check_runtime`, and run `/etc/init.d/fpe enable && /etc/init.d/fpe start`).
 - **Rollback:** Pin the previous version from the signed feed (e.g., `apk add fpe=<old-ver>-r1 luci-app-fpe=<old-ver>-r1`) or install preserved local APKs in one transaction, then run `/etc/init.d/fpe restart`.
+- **Safe to try & clean uninstall:** FPE makes zero permanent changes to your firewall, routing tables, or SQM/CAKE configuration; stopping `fpe` immediately detaches all TC BPF hooks. To remove FPE completely (including the signed feed):
+  ```sh
+  /etc/init.d/fpe stop
+  /etc/init.d/fpe disable
+  apk del luci-app-fpe fpe
+  rm -f /etc/apk/repositories.d/fpe.list /etc/apk/keys/fpe-feed.pem
+  sed -i '\|/etc/apk/keys/fpe-feed\.pem|d; \|/etc/apk/repositories\.d/fpe\.list|d' /etc/sysupgrade.conf
+  rm -rf /etc/fpe /etc/config/fpe   # optional: delete saved rules and UCI config
+  ```
 - **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU verification:**
   ```sh
   python3 fpe/tests/stock-qemu-layer3.py \

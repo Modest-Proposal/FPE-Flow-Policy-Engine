@@ -44,4 +44,16 @@ assert(liveSrc.includes('Enable & Start FPE') && liveSrc.includes('suggested_int
 assert(settingsSrc.includes('displayedHooks') && settingsSrc.includes('fpe.suggested_interfaces'),
 	'settings.js must pre-check suggested_interfaces on fresh unconfigured installs');
 
-console.log('Onboarding (#293, #296) and L3 WAN RPC (#294) static contract checks passed.');
+// 5. System Readiness preflight checks (flow_offloading + CAKE wash) in fpe-rpc.uc, queue-stats.uc, settings.js, liveflows.js
+const queueStatsSrc = fs.readFileSync(path.join(repoRoot, 'fpe/luci/root/usr/share/ucode/fpe/queue-stats.uc'), 'utf8');
+assert(queueStatsSrc.includes('wash: q.options?.wash === true'),
+	'queue-stats.uc must expose CAKE wash boolean');
+assert(rpcSrc.includes('function systemReadiness(uci)') &&
+	rpcSrc.includes('readiness: systemReadiness(uci)'),
+	'fpe-rpc.uc must include systemReadiness(uci) in getSettings()');
+assert(settingsSrc.includes('fpe-readiness-banner') && settingsSrc.includes('flow_offloading'),
+	'settings.js must render System Readiness banners');
+assert(liveSrc.includes('fpe-readiness-banner') && liveSrc.includes('cake_wash'),
+	'liveflows.js must surface critical readiness alerts');
+
+console.log('Onboarding (#293, #296), L3 WAN RPC (#294), and System Readiness static contract checks passed.');

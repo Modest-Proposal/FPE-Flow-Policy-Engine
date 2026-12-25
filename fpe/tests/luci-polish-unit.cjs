@@ -161,14 +161,43 @@ async function main() {
 	assert(initBottomIdx > 0 && firstRedrawAfterInit > initBottomIdx,
 		'previousBottom/nextBottom/pageLabelBottom must be initialized before initial redraw()');
 
-	// 5. No internal #83 references in settings.js and consistent CSS cache-buster (?v=N, N >= 38)
+	// 5. No internal #83 references in settings.js, no inline E('style') in liveflows.js, and unified CSS cache-buster (?v=N, N >= 39)
 	const settingsSrc = fs.readFileSync(path.join(root, 'view/fpe/settings.js'), 'utf8');
+	const workspaceSrc = fs.readFileSync(path.join(root, 'fpe/workspace.js'), 'utf8');
+	const queuesSrc = fs.readFileSync(path.join(root, 'view/fpe/queues.js'), 'utf8');
 	assert(!settingsSrc.includes('#83'), 'settings.js must not reference internal #83 trial');
+	assert(!liveSrc.includes("E('style')"), 'liveflows.js must not inject inline E(\'style\') CSS (migrated to fpe.css)');
 	const cssVerMatch = liveSrc.match(/fpe\.css',\s*'\?v=(\d+)'/);
-	assert(cssVerMatch && Number(cssVerMatch[1]) >= 38, 'CSS cache-buster must be >= ?v=38');
-	assert(settingsSrc.includes(`'?v=${cssVerMatch[1]}'`), 'settings.js CSS cache-buster must match liveflows.js');
+	assert(cssVerMatch && Number(cssVerMatch[1]) >= 39, 'CSS cache-buster must be >= ?v=39');
+	const expectedVer = `'?v=${cssVerMatch[1]}'`;
+	assert(settingsSrc.includes(`'fpe.css', ${expectedVer}`), 'settings.js fpe.css cache-buster must match liveflows.js');
+	assert(settingsSrc.includes(`'settings.css', ${expectedVer}`), 'settings.js settings.css cache-buster must match liveflows.js');
+	assert(workspaceSrc.includes(`'fpe.css', ${expectedVer}`), 'workspace.js fpe.css cache-buster must match liveflows.js');
+	assert(queuesSrc.includes(`'fpe.css', ${expectedVer}`), 'queues.js fpe.css cache-buster must match liveflows.js');
 
-	console.log('LuCI #284 polish & P1 bug-fix unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, hygiene).');
+	// 6. Quick rule templates present and routine rule/priority apply avoids blocking confirm()
+	assert(workspaceSrc.includes('fpe-template-bar') && workspaceSrc.includes('Gaming Device'),
+		'workspace.js must provide Quick Rule Templates');
+	assert(!workspaceSrc.includes("confirm('Apply the staged priorities"),
+		'workspace.js should apply staged priorities without blocking confirm()');
+	assert(!workspaceSrc.includes("confirm('Save and apply '"),
+		'workspace.js should apply rule on Step 3 without redundant confirm()');
+
+	// 7. GitHub Pages feed landing page preserves {{FEED_BASE}}, lists all 5 OpenWrt arches, and includes Build Index + Clean Uninstall anchors
+	const feedHtml = fs.readFileSync(path.resolve(__dirname, '../openwrt/feed/index.html'), 'utf8');
+	assert(feedHtml.includes('{{FEED_BASE}}/setup.sh'), 'feed index.html must preserve {{FEED_BASE}}/setup.sh placeholder');
+	assert(feedHtml.includes('id="build-index"') && feedHtml.includes('id="clean-uninstall"') && feedHtml.includes('cat /etc/apk/arch'),
+		'feed index.html must include #build-index, #clean-uninstall, and /etc/apk/arch check');
+	for (const arch of ['aarch64_generic', 'aarch64_cortex-a53', 'aarch64_cortex-a72', 'aarch64_cortex-a76', 'x86_64'])
+		assert(feedHtml.includes(arch), `feed index.html must document ${arch}`);
+
+	// 8. cake.js supports diffserv3, diffserv4, and diffserv8 tin mappings cleanly
+	assert.strictEqual(cake.codeTin('diffserv3', 8), 0, 'diffserv3 CS1 -> tin 0 (Bulk)');
+	assert.strictEqual(cake.codeTin('diffserv3', 0), 1, 'diffserv3 CS0 -> tin 1 (Best Effort)');
+	assert.strictEqual(cake.codeTin('diffserv3', 46), 2, 'diffserv3 EF -> tin 2 (Voice)');
+	assert.strictEqual(cake.codeTin('diffserv3', 48), 2, 'diffserv3 CS6 -> tin 2 (Voice)');
+
+	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page).');
 }
 
 main().catch(err => {

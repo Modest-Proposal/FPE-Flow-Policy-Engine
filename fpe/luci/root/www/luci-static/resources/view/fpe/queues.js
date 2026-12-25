@@ -45,6 +45,13 @@ function fmtBytes(n) {
 }
 
 function tinStyle(mode, index) {
+	if (mode === 'diffserv3') {
+		return ([
+			{ pill: 'fpe-pill-bulk', bar: 'fpe-tin-bar-bulk', short: _('Bulk') },
+			{ pill: 'fpe-pill-best-effort', bar: 'fpe-tin-bar-best-effort', short: _('Best Effort') },
+			{ pill: 'fpe-pill-voice', bar: 'fpe-tin-bar-voice', short: _('Voice') }
+		])[index] || { pill: 'fpe-pill-best-effort', bar: 'fpe-tin-bar-best-effort', short: cake.tinLabel(mode, index) };
+	}
 	if (mode === 'diffserv4') {
 		return ([
 			{ pill: 'fpe-pill-bulk', bar: 'fpe-tin-bar-bulk', short: _('Bulk') },
@@ -74,7 +81,7 @@ function renderQueueCard(q, old, elapsed) {
 	});
 	const totalMbps = tinEntries.reduce((sum, e) => sum + (e.mbps != null && e.mbps > 0 ? e.mbps : 0), 0);
 	const totalBytes = q.tins.reduce((sum, t) => sum + (Number.isFinite(t.sent_bytes) ? t.sent_bytes : 0), 0);
-	const displayOrder = q.mode === 'diffserv4' ? [...tinEntries].reverse() : tinEntries;
+	const displayOrder = (q.mode === 'diffserv3' || q.mode === 'diffserv4') ? [...tinEntries].reverse() : tinEntries;
 
 	const tinNodes = q.tins.length ? displayOrder.map(({ tin, index, mbps, pps }) => {
 		const style = tinStyle(q.mode, index);
@@ -107,7 +114,10 @@ function renderQueueCard(q, old, elapsed) {
 	return E('article', { class: 'fpe-queue-card' }, [
 		E('div', { class: 'fpe-queue-card-head' }, [
 			E('div', {}, [
-				E('h3', { class: 'fpe-queue-card-title' }, q.device + ' · ' + (q.mode || _('CAKE'))),
+				E('h3', { class: 'fpe-queue-card-title' }, [
+					q.device + ' · ' + (q.mode || _('CAKE')),
+					...(q.wash ? [' ', E('span', { class: 'fpe-pill fpe-pill-shadowed', title: _('CAKE wash zeroes incoming DSCP marks before shaping. Set nowash in SQM/CAKE so FPE marks reach CAKE tins.') }, _('DSCP wash active'))] : [])
+				]),
 				E('div', { class: 'fpe-queue-card-meta' }, direction + ' · ' + _('Handle %s').format(fmtHandle(q.handle)))
 			]),
 			E('div', { class: 'fpe-queue-summary' }, [
@@ -197,7 +207,7 @@ return view.extend({
 			}
 		});
 		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=38') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=39') }),
 			E('h2', {}, _('Queue Statistics')),
 			workspace.navigation('queues'),
 			E('p', { class: 'fpe-annotation' }, _('Read live CAKE counters from the kernel. Refresh within 60 seconds to calculate rates between two snapshots.')),

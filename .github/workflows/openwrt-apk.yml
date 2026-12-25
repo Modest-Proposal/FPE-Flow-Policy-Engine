@@ -94,7 +94,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Add future architectures (e.g. x86/64) by uncommenting or adding matrix entries here.
+          # Add future architectures by adding official OpenWrt 25.12 SDK matrix entries here.
           - target: armsr
             subtarget: armv8
             pkg_arch: aarch64_generic
@@ -103,6 +103,30 @@ jobs:
             llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
             llvm_bpf_sha256: 3f07164c83d2965bc8685bbb1f1efda4539e9c86e42779f52808655b039df574
             build_luci: true
+          - target: mediatek
+            subtarget: filogic
+            pkg_arch: aarch64_cortex-a53
+            sdk_file: openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 1c04ac47bdfc361d6aab299eb520d570e368013dedcb8d29cf39dc7168ae642e
+            llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+            llvm_bpf_sha256: 5fd2e6ab87163de1287a4585d16ecae2e065b1d65873dae13ddc70ab2f29dc91
+            build_luci: false
+          - target: bcm27xx
+            subtarget: bcm2711
+            pkg_arch: aarch64_cortex-a72
+            sdk_file: openwrt-sdk-25.12.6-bcm27xx-bcm2711_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: d5faf36e92bc7311f138607606e8dd9fc4a6bda3fcf5277b0a5647515758df8e
+            llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+            llvm_bpf_sha256: 3f07164c83d2965bc8685bbb1f1efda4539e9c86e42779f52808655b039df574
+            build_luci: false
+          - target: bcm27xx
+            subtarget: bcm2712
+            pkg_arch: aarch64_cortex-a76
+            sdk_file: openwrt-sdk-25.12.6-bcm27xx-bcm2712_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+            sdk_sha256: 9edc70b7bd3714ec31512af91c0152be40f029e7ea3ef626eef26d42433bd1ce
+            llvm_bpf_file: llvm-bpf-21.1.6.Linux-x86_64.tar.zst
+            llvm_bpf_sha256: 5fd2e6ab87163de1287a4585d16ecae2e065b1d65873dae13ddc70ab2f29dc91
+            build_luci: false
           - target: x86
             subtarget: '64'
             pkg_arch: x86_64
@@ -366,25 +390,34 @@ jobs:
           cat SHA256SUMS-openwrt-*.txt | sort -u > apk-sums.txt
           rm -f SHA256SUMS-openwrt-*.txt
 
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" *.apk \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${GITHUB_REF_NAME}" \
+              --generate-notes || true
+          fi
+          gh release upload "${GITHUB_REF_NAME}" *.apk --clobber --repo "${GITHUB_REPOSITORY}"
+
+          # Optimistic merge + post-upload verification loop prevents concurrent clobbering with ci-release.yml.
+          for attempt in 1 2 3 4; do
+            rm -f SHA256SUMS.txt verify-sums.txt base-sums.txt
             if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null; then
-              # Preserve non-APK checksums (e.g. Linux tarballs/debs) and replace updated APK entries
               awk 'NR==FNR { seen[$2]=1; next } !($2 in seen)' apk-sums.txt SHA256SUMS.txt > base-sums.txt
               cat base-sums.txt apk-sums.txt | sort -k2,2 -u > SHA256SUMS.txt
-              rm -f base-sums.txt
             else
               sort -k2,2 -u apk-sums.txt > SHA256SUMS.txt
             fi
-            rm -f apk-sums.txt
-            gh release upload "${GITHUB_REF_NAME}" *.apk SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
-          else
-            sort -k2,2 -u apk-sums.txt > SHA256SUMS.txt
-            rm -f apk-sums.txt
-            gh release create "${GITHUB_REF_NAME}" *.apk SHA256SUMS.txt \
-              --repo "${GITHUB_REPOSITORY}" \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes
-          fi
+            gh release upload "${GITHUB_REF_NAME}" SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
+            sleep 2
+            if gh release download "${GITHUB_REF_NAME}" --pattern SHA256SUMS.txt --output verify-sums.txt --repo "${GITHUB_REPOSITORY}" --clobber 2>/dev/null && \
+               [ -z "$(comm -23 <(sort apk-sums.txt) <(sort verify-sums.txt))" ]; then
+              mv verify-sums.txt SHA256SUMS.txt
+              break
+            fi
+            [ "${attempt}" -lt 4 ] || { echo "ERROR: SHA256SUMS.txt merge verification failed after 4 attempts" >&2; exit 1; }
+            sleep $((attempt * 2))
+          done
+          rm -f apk-sums.txt base-sums.txt verify-sums.txt
 
           echo "=== Final SHA256SUMS.txt ==="
           cat SHA256SUMS.txt

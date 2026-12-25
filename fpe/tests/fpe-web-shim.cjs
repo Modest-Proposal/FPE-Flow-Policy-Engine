@@ -310,7 +310,15 @@ function mockRPC(object, method) {
 						}
 					}
 				},
-				policy: { external: false, available: true, path: '/etc/fpe/policy.json' }
+				policy: { external: false, available: true, path: '/etc/fpe/policy.json' },
+				readiness: {
+					flow_offloading: false,
+					flow_offloading_hw: false,
+					cake_checked: true,
+					cake_present: true,
+					cake_wash: true,
+					cake_wash_devices: ['ifb4eth0']
+				}
 			};
 		case 'metrics':
 			return { available: true, status: { active: 1, limit: 8192, peak: 5, expired: 0, capacity_skips: 0, conntrack_misses: 0, conntrack_errors: 0, write_errors: 0 } };
@@ -470,10 +478,14 @@ async function main() {
 	const live = await testRoute('/', 'Live Flows');
 	assert(live.rpcCalls.includes('luci.fpe:flows'), 'Live Flows must call luci.fpe:flows');
 	assert(live.navHrefs.includes('/queues'), 'Live Flows nav must link Queues to /queues');
+	assert(live.renderedText.includes('Web interface'), 'Standalone fpe-web must show Web interface version label');
+	assert(!live.renderedText.includes('LuCI interface Unavailable'), 'Standalone fpe-web must not show LuCI interface Unavailable');
+	assert(live.renderedText.includes('CAKE DSCP wash is enabled'), 'Live Flows must surface CAKE wash readiness banner');
 
 	const rules = await testRoute('/rules', 'Rules');
 	assert(rules.rpcCalls.includes('luci.fpe:policy'), 'Rules must call luci.fpe:policy');
 	assert(rules.renderedText.includes('Voice'), 'Rules must render mocked Voice rule');
+	assert(rules.renderedText.includes('Quick templates:'), 'Rules must render Quick Rule Templates');
 	assert(rules.navHrefs.includes('/queues'), 'Rules nav must link Queues to /queues');
 
 	const queues = await testRoute('/queues', 'Queue Statistics');
@@ -482,6 +494,7 @@ async function main() {
 
 	const settings = await testRoute('/settings', 'FPE Settings');
 	assert(settings.rpcCalls.includes('luci.fpe:settings'), 'Settings must call luci.fpe:settings');
+	assert(settings.renderedText.includes('CAKE DSCP wash is active on ifb4eth0'), 'Settings must render System Readiness banner');
 
 	console.log('fpe-web luci-shim.js runtime harness passed across all 4 views (liveflows, rules, queues, settings).');
 }

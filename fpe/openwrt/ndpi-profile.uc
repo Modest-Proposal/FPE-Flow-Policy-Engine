@@ -3,7 +3,7 @@
 import * as fs from 'fs';
 
 const librarySource = 'https://github.com/ntop/nDPI/blob/c8443f9747efa204fe8673f1fae99f462267d1f5/src/lib/ndpi_config.c';
-const measured = 'https://github.com/Modest-Proposal/FPE-nDPI/issues/83#issuecomment-7505468840';
+const measured = null;
 
 const diagnostic = [
     ['ndpi', 'flow_risk.all.info', 'Risk explanations', 'Controls explanatory strings and their allocations. Risk flags remain enabled. Per-risk overrides need native configuration.'],
@@ -16,7 +16,7 @@ const diagnostic = [
     ['protos', 'sip.metadata.attribute.from_imsi', 'SIP sender IMSI', 'Disabling this omits the sender subscriber identity extracted from SIP.'],
     ['protos', 'sip.metadata.attribute.to', 'SIP recipient', 'Disabling this omits the parsed SIP To attribute.'],
     ['protos', 'sip.metadata.attribute.to_imsi', 'SIP recipient IMSI', 'Disabling this omits the recipient subscriber identity extracted from SIP.'],
-    ['protos', 'ssdp.metadata', 'SSDP metadata', 'Disabling this can remove a hostname and change hostname rules. The #83 diagnostic group reproduced this on one SSDP flow.'],
+    ['protos', 'ssdp.metadata', 'SSDP metadata', 'Disabling this can remove a hostname and change hostname rules on SSDP flows.'],
     ['protos', 'ntp.metadata', 'NTP metadata', 'Disabling this omits optional NTP details used by diagnostic consumers.']
 ];
 const tls = [
@@ -41,9 +41,9 @@ export const catalog = [
     ...map(tls, row => toggle('TLS server details', 'protos', 'tls.metadata.' + row[0], row[1], row[2])),
     { group: 'Protocol refinement', section: 'protos', key: 'stun.max_packets_extra_dissection',
       label: 'STUN extra inspection budget', kind: 'integer', min: 0, max: 255, defaultValue: '6', units: 'packets',
-      source: librarySource, help: 'Higher budgets can improve late app or media recognition and cost more inspection. Lower budgets can miss refinement. This setting was held fixed in #83.' },
+      source: librarySource, help: 'Higher budgets can improve late app or media recognition and cost more inspection. Lower budgets can miss refinement.' },
     toggle('Protocol refinement', 'protos', 'dns.process_response', 'DNS response processing',
-      'DNS responses feed hostname and address correlation and First Packet Classification. Disabling can reduce parsing and lose identification cues. This setting was held fixed in #83.')
+      'DNS responses feed hostname and address correlation and First Packet Classification. Disabling can reduce parsing and lose identification cues.')
 ];
 
 export function interfaceName(value) {

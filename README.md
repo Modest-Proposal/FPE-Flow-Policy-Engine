@@ -54,11 +54,11 @@ FPE is built to fill that specific gap: a single local daemon that combines `lib
 </p>
 <p align="center"><sub><i>Click diagram to open full-window SVG · packets are marked inline before CAKE while <code>fped</code> inspects a passive copy asynchronously (<a href="docs/images/fpe-packet-lifecycle-light.svg?raw=true">Light SVG</a> · <a href="docs/images/fpe-packet-lifecycle-dark.svg?raw=true">Dark SVG</a>)</i></sub></p>
 
-CAKE (`diffserv4`) sorts traffic into four priority lanes ("tins"): **Bulk** (downloads/backups), **Best Effort (`CS0`)** (everyday traffic), **Video** (streaming/conferencing), and **Voice** (calls/gaming). Because most apps leave packets unmarked, almost everything normally piles into Best Effort.
+DiffServ-aware shapers like CAKE (`diffserv3`, `diffserv4`, `diffserv8`) sort packets into separate priority lanes ("tins") based on their DSCP marks. Because most apps leave packets unmarked (`CS0`), almost everything normally piles into the default Best Effort lane.
 
 FPE works *alongside* CAKE — it doesn't replace your shaper, it labels traffic right before CAKE queues it:
 
-- **Keeps Best Effort uncongested:** Moving heavy background transfers (updates, cloud backups, torrents) down to **Bulk** and moving calls, video, and games up to **Voice** and **Video** keeps latency low for both prioritized apps and normal web browsing.
+- **Keeps default traffic uncongested:** Assigning lower-priority DSCP marks to heavy background transfers (updates, cloud backups, torrents) and higher-priority marks to latency-sensitive traffic (calls, games, video) lets your shaper separate them cleanly — keeping latency low for both prioritized apps and normal web browsing.
 - **Never stalls packets while classifying:** Static rules (by device, IP/subnet, or port) mark packets starting on **Packet #1**. For DPI rules, the opening handshake simply flows normally through **Best Effort** while FPE inspects a passive copy asynchronously.
 - **Marks at line rate for the whole connection:** Once a flow is identified, the kernel marks every remaining packet without re-running DPI, so a game match, call, or stream keeps its priority until it closes (with optional short reconnect inheritance for brief reconnects).
 - **DSCP Mirror Mode (on by default):** If an app or game console already marks one direction of its traffic (such as inbound `CS4`) while leaving the other direction unmarked, FPE automatically mirrors that mark so CAKE shapes both directions cleanly.
@@ -80,9 +80,9 @@ If you run a full Linux kernel — or a custom OpenWrt build with **BTF / `kalls
 
 ## Quick Start
 
-### OpenWrt 25.12+ (`aarch64_generic` & `x86_64`)
+### OpenWrt 25.12+ (All ARM64 & `x86_64` Targets)
 
-Install from the signed `apk` package feed (no `--allow-untrusted`, preserved across `sysupgrade`):
+Install from the signed `apk` package feed (no `--allow-untrusted`, auto-detects your router's architecture, preserved across `sysupgrade`):
 
 ```sh
 uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setup.sh | sh
@@ -92,7 +92,20 @@ uclient-fetch -O - https://modest-proposal.github.io/FPE-Flow-Policy-Engine/setu
 2. **Start FPE in LuCI:** Open **Network → Flow Policy Engine** and click **Enable & Start FPE**. Fresh installs automatically load the 6-rule starter policy mapped to CAKE tins.
 3. **Pair with CAKE SQM (or your preferred QoS manager):** `sqm-scripts` (`layer_cake.qos`) is the simplest drop-in companion — see the [CAKE SQM Setup Guide](docs/cake-sqm-setup.md). Other QoS projects (such as `qosmate`, `qosify`, or custom CAKE setups) also work alongside FPE when configured not to interfere (keep CAKE DSCP wash/squash off, disable conflicting DSCP/nftables/`ctinfo` remarking, and avoid flushing FPE's `clsact`/TCX hooks).
 
-To register the feed without installing yet, pass `--feed-only` (`... | sh -s -- --feed-only`). Re-running `setup.sh` (or running `apk update && apk upgrade fpe luci-app-fpe`) upgrades only FPE packages without touching unrelated OpenWrt base packages. Manual `.apk` downloads and checksums are on the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases).
+To register the feed without installing yet, pass `--feed-only` (`... | sh -s -- --feed-only`). Re-running `setup.sh` (or running `apk update && apk upgrade fpe luci-app-fpe`) upgrades only FPE packages without touching unrelated OpenWrt base packages. Stopping `fpe` immediately detaches all TC BPF hooks with zero permanent changes to firewall, routing, or SQM — see [Clean Uninstall](https://modest-proposal.github.io/FPE-Flow-Policy-Engine/#clean-uninstall) or [fpe/README.md](fpe/README.md) for full removal steps.
+
+#### OpenWrt 25.12 Build Index (Manual Downloads)
+
+`setup.sh` detects your architecture automatically. If downloading `.apk` files manually from the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases), run `cat /etc/apk/arch` on your router and pick the matching build — **never pick by CPU core name alone**. Heterogeneous big.LITTLE SoCs like the **NanoPi R6S** (RK3588S: A76+A55) and **NanoPi R4S** (RK3399: A72+A53) use `aarch64_generic`, *not* `aarch64_cortex-a76` or `aarch64_cortex-a72`.
+
+| `/etc/apk/arch` | OpenWrt Targets | Example Hardware | Release Package |
+| --- | --- | --- | --- |
+| `aarch64_generic` | `rockchip/armv8`, `armsr/armv8`, big.LITTLE & generic ARM64 | NanoPi R4S / R5S / R6S, Orange Pi 5, ARM64 VMs | `fpe-*-openwrt-aarch64_generic.apk` |
+| `aarch64_cortex-a53` | `mediatek/filogic`, `qualcommax/ipq807x`, `ipq60xx` | OpenWrt One, GL.iNet Flint 2, Banana Pi R3/R4, E8450 | `fpe-*-openwrt-aarch64_cortex-a53.apk` |
+| `aarch64_cortex-a72` | `bcm27xx/bcm2711`, `mvebu/cortexa72` | Raspberry Pi 4 / CM4, Ten64 | `fpe-*-openwrt-aarch64_cortex-a72.apk` |
+| `aarch64_cortex-a76` | `bcm27xx/bcm2712` | Raspberry Pi 5 / CM5 (homogeneous A76 only) | `fpe-*-openwrt-aarch64_cortex-a76.apk` |
+| `x86_64` | `x86/64` | Intel/AMD mini-PCs (N100, J4125), x86_64 VMs | `fpe-*-openwrt-x86_64.apk` |
+| `noarch` (all) | All OpenWrt 25.12+ targets | LuCI web interface (install with matching `fpe`) | `luci-app-fpe-*-openwrt-all.apk` |
 
 ### Standalone Linux (`aarch64` & `x86_64`)
 
@@ -100,7 +113,7 @@ Download the `fpe` (and optional `fpe-web`) `.deb` or `.tar.gz` packages from th
 
 ## Hardware, Footprint & Honest Limits
 
-- **Recommended hardware:** 64-bit ARM (`aarch64_generic`) or `x86_64` with **256 MiB+ RAM** (plan for ~20–35 MiB RAM for `fped`). Low-RAM 64–128 MiB routers are not recommended.
+- **Recommended hardware:** 64-bit ARM (`aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72`, `aarch64_cortex-a76`) or `x86_64` with **256 MiB+ RAM** (plan for ~20–35 MiB RAM for `fped`). Low-RAM 64–128 MiB routers are not recommended.
 - **What actually drives CPU:** New connections per second (not raw Mbps) drives DPI work. Once a flow is classified — or matched by a static rule — DPI stops inspecting it and the kernel handles every remaining packet.
 - **Tested baseline:** Live daily use on a FriendlyElec **NanoPi R6S** running OpenWrt 25.12.6 on a 27 Mbit/s CAKE-shaped household link uses **~0.1–0.2% of one CPU core** and **~30 MiB RAM** with zero drops.
 - **Untested high-rate envelope:** Sustained 500 Mbps–2.5 Gbps throughput and loaded latency have **not** yet been formally benchmarked. Reports from faster links or other hardware are welcome via GitHub Issues.
@@ -111,8 +124,8 @@ Download the `fpe` (and optional `fpe-web`) `.deb` or `.tar.gz` packages from th
 - [Performance Tuning Guide](docs/performance-tuning.md) — Parallel workers, CPU pinning, ring sizing, and `systemd` tuning for high-power ARM64 & `x86_64`
 - [`fped` CLI Manual](docs/fped-cli.md) — Standalone Linux usage, flags, policy format, and query socket reference
 - [Build, Packaging & Testing (`fpe/README.md`)](fpe/README.md) — Building from source, OpenWrt SDK staging, clean install, upgrade, and rollback
-- [Starter Policy (`examples/starter-policy.json`)](examples/starter-policy.json) — Default 6-rule CAKE `diffserv4`/`diffserv8` policy
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+- [Starter Policy (`examples/starter-policy.json`)](examples/starter-policy.json) — Default 6-rule DSCP policy compatible with CAKE DiffServ modes (`diffserv3`/`diffserv4`/`diffserv8`)
+- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
 ## About This Project
 

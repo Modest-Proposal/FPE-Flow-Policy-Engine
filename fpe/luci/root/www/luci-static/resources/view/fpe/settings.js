@@ -211,7 +211,7 @@ function runtimePanel(runtime, refresh) {
 		parallelFields,
 		E('section', { class: 'fpe-settings-group' }, [
 			E('h4', {}, _('Live Flows data')),
-			...(recentFallbackText ? [E('p', { role: 'status', class: 'fpe-annotation', style: 'color:#d97706;font-weight:600' }, recentFallbackText)] : []),
+			...(recentFallbackText ? [E('p', { role: 'status', class: 'fpe-annotation fpe-status-warn' }, recentFallbackText)] : []),
 			E('div', { class: 'fpe-settings-fields' }, [
 				label(_('Enable native query socket'), query, socket),
 				label(_('Enable on-demand native evidence recording'), evidenceOpt,
@@ -716,8 +716,8 @@ return view.extend({
 				this.refreshMetrics?.();
 		});
 		const root = E('div', { class: 'fpe-ui fpe-settings' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=38') }),
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=37') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=39') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'settings.css', '?v=39') }),
 			E('h2', {}, _('FPE Settings')), workspace.navigation('settings'), settingsDefaults, this.performancePanel, this.body
 		]);
 		preferences.applyUiState?.(root);
@@ -1042,7 +1042,42 @@ return view.extend({
 					_('Bypasses modern FPE styling across all FPE views and renders the original utilitarian LuCI layout. Stored locally in this browser.'))
 			])
 		]));
+		const readiness = settings.readiness;
+		const readinessItems = [];
+		if (readiness?.flow_offloading || readiness?.flow_offloading_hw) {
+			const kind = readiness.flow_offloading_hw ? _('Hardware flow offloading') : _('Software flow offloading');
+			readinessItems.push(E('div', { class: 'fpe-readiness-banner fpe-readiness-error', role: 'alert' }, [
+				E('div', {}, [
+					E('strong', {}, _('%s is enabled in Firewall settings').format(kind)),
+					E('span', {}, _('Offloaded flows bypass Linux TC ingress and AF_PACKET, preventing FPE from classifying or marking them. Set flow_offloading=0 in OpenWrt Firewall settings.'))
+				]),
+				E('a', { class: 'cbi-button', href: L.url('admin', 'network', 'firewall') }, _('Open Firewall'))
+			]));
+		}
+		if (readiness?.cake_wash) {
+			const devs = Array.isArray(readiness.cake_wash_devices) && readiness.cake_wash_devices.length ?
+				readiness.cake_wash_devices.join(', ') : _('CAKE interface');
+			readinessItems.push(E('div', { class: 'fpe-readiness-banner fpe-readiness-warn', role: 'status' }, [
+				E('div', {}, [
+					E('strong', {}, _('CAKE DSCP wash is active on %s').format(devs)),
+					E('span', {}, _('CAKE wash zeroes incoming DSCP marks before shaping. Set nowash in your SQM/CAKE configuration so FPE marks reach CAKE tins.'))
+				]),
+				E('a', { class: 'cbi-button', href: L.url('admin', 'status', 'fpe-queues') }, _('Inspect Queues'))
+			]));
+		}
+		if (readiness?.cake_checked && !readiness.cake_present && svc.running) {
+			readinessItems.push(E('div', { class: 'fpe-readiness-banner fpe-readiness-info', role: 'status' }, [
+				E('div', {}, [
+					E('strong', {}, _('No CAKE qdisc detected')),
+					E('span', {}, _('FPE is marking DSCP headers, which requires a DiffServ-aware shaper such as SQM/CAKE (layer_cake.qos) to prioritize traffic during congestion.'))
+				]),
+				E('a', { class: 'cbi-button', href: L.url('admin', 'status', 'fpe-queues') }, _('Queue Statistics'))
+			]));
+		}
+		const readinessStack = readinessItems.length ?
+			E('section', { class: 'fpe-readiness-stack', 'aria-label': _('System readiness') }, readinessItems) : null;
 		return E('section', { class: 'fpe-section' }, [
+			...(readinessStack ? [readinessStack] : []),
 			heroCard,
 			classicServices,
 			...(diagnostics ? [diagnostics] : []),

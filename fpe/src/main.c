@@ -1027,6 +1027,18 @@ static struct json_object *restart_context(const struct policy *policy, const st
     return context;
 }
 
+static int print_version(void)
+{
+    const char *ver = FPE_BUILD_VERSION;
+    const char *rev = FPE_SOURCE_REVISION;
+    const char *ndpi = FPE_NDPI_COMMIT;
+    printf("fped %s (rev %.12s, libnDPI %.12s)\n",
+           *ver ? ver : "dev",
+           *rev ? rev : "unknown",
+           *ndpi ? ndpi : "unknown");
+    return EXIT_SUCCESS;
+}
+
 static int usage(const char *program, int status)
 {
     fprintf(status == EXIT_SUCCESS ? stdout : stderr,
@@ -1044,7 +1056,8 @@ static int usage(const char *program, int status)
             "       [--native-conntrack-mode timestamp|standard] (default: timestamp)\n"
             "       Add --check-native to validate the native command without changing hooks or runtime files.\n"
             "       %s --check-policy FILE\n"
-            "       %s --check-native-profile [FILE]\n", program, program, program);
+            "       %s --check-native-profile [FILE]\n"
+            "       %s --version\n", program, program, program, program);
 #ifdef FPE_NATIVE_PARALLEL
     fprintf(status == EXIT_SUCCESS ? stdout : stderr,
             "       [--native-workers 2-8 --native-fanout-object FILE [--native-ring-blocks TOTAL] [--native-ring-retire-ms 2-20]]\n"
@@ -1119,11 +1132,12 @@ int main(int argc, char **argv)
         { "mark-ttl", required_argument, NULL, 'T' },
         { "policy", required_argument, NULL, 'p' },
         { "check-policy", required_argument, NULL, 'C' },
+        { "version", no_argument, NULL, 'V' },
         { "help", no_argument, NULL, 'h' },
         { 0 }
     };
     int option;
-    while ((option = getopt_long(argc, argv, "z:w:B:U:I:J:L:T:p:C:h", options, NULL)) != -1) {
+    while ((option = getopt_long(argc, argv, "z:w:B:U:I:J:L:T:p:C:Vh", options, NULL)) != -1) {
         switch (option) {
         case conntrack_mode_option:
             if (conntrack_mode || (strcmp(optarg, "standard") && strcmp(optarg, "timestamp")))
@@ -1279,6 +1293,8 @@ int main(int argc, char **argv)
         case 'w':
             wan = optarg;
             break;
+        case 'V':
+            return print_version();
         case 'h':
             return usage(argv[0], EXIT_SUCCESS);
         default:

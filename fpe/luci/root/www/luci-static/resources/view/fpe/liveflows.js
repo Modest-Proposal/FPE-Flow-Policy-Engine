@@ -330,75 +330,6 @@ return view.extend({
         var paused = pausePreference;
         var queued = false;
         var lastPoll = Date.now();
-        var css = E('style');
-        css.textContent = [
-            '.afe{font-size:13px;min-width:0;max-width:100%}',
-            '.afe h2{margin-bottom:4px}',
-            '.afe .af-sub{font-size:11px;opacity:.72}',
-            '.afe .af-main{font-weight:600}',
-            '.afe .af-muted{opacity:.72;font-size:12px}',
-            '.afe .af-addr{font-family:monospace;',
-            'font-size:11px;overflow-wrap:anywhere}',
-            '.afe.fpe-ui .af-addr{font-size:inherit}',
-            '.afe .af-up{color:#38a5ce}',
-            '.afe .af-down{color:#36a875}',
-            '.afe .af-check{display:inline-flex;',
-            'align-items:center;gap:3px;white-space:nowrap}',
-            '.afe .af-tools{display:flex;flex-wrap:wrap;',
-            'align-items:center;gap:7px;margin:9px 0}',
-            '.afe .af-tools select{width:auto;max-width:100%}',
-            '.afe .af-tools input[type=text]{flex:1;min-width:180px}',
-            '.afe .af-cards{display:grid;gap:10px;',
-            'grid-template-columns:repeat(auto-fit,minmax(135px,1fr));',
-            'margin:14px 0}',
-            '.afe .af-card{padding:12px;border:1px solid #8884;',
-            'border-radius:8px;background:#8881}',
-            '.afe .af-value{font-size:23px;font-weight:700;',
-            'font-variant-numeric:tabular-nums}',
-            '.afe details{border:1px solid #8883;',
-            'border-radius:7px;margin:8px 0;padding:9px 12px}',
-            '.afe summary{cursor:pointer;font-weight:600}',
-            '.afe .af-wrap{overflow:auto;box-sizing:border-box;width:100%;min-width:0;',
-            'max-width:100%;border:1px solid #8884;border-radius:7px;margin:10px 0}',
-            '.afe .af-wrap table{table-layout:fixed;max-width:none}',
-            '.afe .af-wrap th{position:relative;padding-inline-end:18px;white-space:normal;overflow-wrap:break-word;word-break:normal}',
-            '.afe .af-wrap td{white-space:normal;overflow-wrap:anywhere}',
-            '.afe .af-wrap th button{max-width:100%;white-space:normal;',
-            'overflow-wrap:break-word;word-break:normal;text-align:start}',
-            '.afe .af-column-resize{position:absolute;inset-block:0;inset-inline-end:0;',
-            'width:16px;cursor:col-resize;touch-action:none;user-select:none}',
-            '.afe .af-column-resize::after{content:"";position:absolute;',
-            'inset-block:20%;inset-inline-end:5px;border-inline-end:2px solid currentColor;opacity:.4}',
-            '.afe .af-column-resize:hover,.afe .af-column-resize:focus-visible,',
-            '.afe .af-column-resize.af-resizing{background:#8883}',
-            '.afe .af-column-resize:focus-visible{outline:2px solid currentColor;outline-offset:-2px}',
-            '.afe .af-wrap.sticky{max-height:65vh}',
-            '.afe table{width:100%;border-collapse:separate;',
-            'border-spacing:0;font-size:12px}',
-            '.afe th{padding:9px 8px;background:#8882;',
-            'text-align:left;white-space:nowrap}',
-            '.afe .sticky th{position:sticky;top:0;z-index:2;',
-            'background:var(--background-color,#333);',
-            'box-shadow:0 1px 0 #8886}',
-            '.afe th button{border:none;background:none;',
-            'color:inherit;font-weight:600;cursor:pointer;padding:0}',
-            '.afe td{border-top:1px solid #8883;',
-            'padding:7px 8px;vertical-align:middle}',
-            '.afe .compact td{padding:5px 8px}',
-            '.afe .spacious td{padding:14px 8px}',
-            '.afe tr:hover td{background:#8881}',
-            '.afe .af-nowrap{white-space:nowrap}',
-            '.afe .af-diag{display:grid;gap:10px;',
-            'grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}',
-            '.afe .af-stat{padding:6px 0}',
-            '.afe .af-stat strong{font-size:18px}',
-            '.afe .af-details{display:grid;gap:7px;',
-            'grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}',
-            '.afe .af-details div{overflow-wrap:anywhere}',
-            '.afe .af-active-filters{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0}',
-            '.afe .af-active-filters[hidden]{display:none}',
-            '.afe .af-filter-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:12px;line-height:1.3}'
-        ].join('');
 
         function line(v,cls) {
             return text('div',v,{'class':cls || 'af-sub'});
@@ -459,11 +390,8 @@ return view.extend({
         }
 
         var status = line('');
-        var error = line('');
-        error.style.color = '#d66';
-        var recentWarning = text('div', '', { class: 'af-sub', role: 'status', hidden: true });
-        recentWarning.style.color = '#d97706';
-        recentWarning.style.fontWeight = '600';
+        var error = line('', 'af-sub fpe-status-error');
+        var recentWarning = text('div', '', { class: 'af-sub fpe-status-warn', role: 'status', hidden: true });
 
         var tracked = metric('Tracked flows','All retained records');
         var matching = metric('Matching flows','Global filters');
@@ -735,9 +663,12 @@ return view.extend({
             detailPanel.style.display = 'none';
             detailPanel.open = false;
             inspectorBackdrop.classList.remove('fpe-open');
+            const selectedRow = tbody.querySelector('.fpe-selected-flow');
+            const fallbackLink = selectedRow?.querySelector('.fpe-flow-link');
             selectedDigest = null;
-            tbody.querySelector('.fpe-selected-flow')?.classList.remove('fpe-selected-flow');
+            selectedRow?.classList.remove('fpe-selected-flow');
             if (returnFocus?.isConnected) returnFocus.focus();
+            else if (fallbackLink) fallbackLink.focus();
             else search.focus();
         });
         inspectorBackdrop.addEventListener('click', () => closeDetail.click());
@@ -1788,8 +1719,11 @@ return view.extend({
             const ok = data.agent_connected && !stale;
             kpiHealth.value.textContent = ok ? 'Healthy' : stale ? 'Stale' : 'Disconnected';
             kpiHealth.value.className = 'fpe-kpi-value ' + (ok ? 'fpe-kpi-health-ok' : stale ? 'fpe-kpi-health-warn' : 'fpe-kpi-health-err');
+            const cakeCue = initialSettings?.readiness?.cake_checked ?
+                (initialSettings.readiness.cake_wash ? ' · CAKE wash!' :
+                 initialSettings.readiness.cake_present ? ' · CAKE active' : ' · No CAKE') : '';
             kpiHealth.sub.textContent = 'DPI ' + afPct(summary.telemetry, summary.total) +
-                (data.capture_device ? ' · ' + data.capture_device : '');
+                (data.capture_device ? ' · ' + data.capture_device : '') + cakeCue;
 
             for (const [key, { btn, countEl }] of tinChipEls.entries()) {
                 btn.setAttribute('aria-pressed', selectedTin === key ? 'true' : 'false');
@@ -1847,7 +1781,7 @@ return view.extend({
                 (busy ? ' · Refreshing' : '') +
                 (data.facets_limited ? ' · Dropdown limit reached' : '');
 
-            status.style.color = hasData ? (data.agent_connected ? '#36a875' : '#d66') : '';
+            status.className = 'af-sub' + (hasData ? (data.agent_connected ? ' fpe-status-ok' : ' fpe-status-error') : '');
 
             const fallbackText = feed.value !== 'recent' ? '' :
                 data.recent_fallback === 'low_memory_disabled' ?
@@ -2230,11 +2164,35 @@ return view.extend({
                 ])
             ]);
         })();
+        const liveReadiness = (() => {
+            const r = initialSettings?.readiness;
+            const items = [];
+            if (r?.flow_offloading || r?.flow_offloading_hw) {
+                items.push(E('div', { class: 'fpe-readiness-banner fpe-readiness-error', role: 'alert' }, [
+                    E('div', {}, [
+                        text('strong', (r.flow_offloading_hw ? 'Hardware' : 'Software') + ' flow offloading is enabled'),
+                        text('span', 'Offloaded connections bypass FPE classification and DSCP marking. Disable flow offloading in Firewall settings.')
+                    ]),
+                    E('a', { class: 'cbi-button', href: workspace.ruleUrl('settings') }, 'Open Settings')
+                ]));
+            }
+            if (r?.cake_wash) {
+                const devs = Array.isArray(r.cake_wash_devices) && r.cake_wash_devices.length ? r.cake_wash_devices.join(', ') : 'CAKE';
+                items.push(E('div', { class: 'fpe-readiness-banner fpe-readiness-warn', role: 'status' }, [
+                    E('div', {}, [
+                        text('strong', 'CAKE DSCP wash is enabled on ' + devs),
+                        text('span', 'Inbound CAKE wash zeroes FPE DSCP marks before shaping. Switch CAKE to nowash.')
+                    ]),
+                    E('a', { class: 'cbi-button', href: L.url('admin', 'status', 'fpe-queues') }, 'Inspect Queues')
+                ]));
+            }
+            return items.length ? E('section', { class: 'fpe-readiness-stack', 'aria-label': 'System readiness' }, items) : E('div', { hidden: true });
+        })();
         const root = E('div',{'class':'afe fpe-ui'},[
-            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=38')}),
-            css,
+            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=39')}),
             text('h2','Live Flows'),
             liveNav,
+            liveReadiness,
             onboardingCard,
             deviceBar,
             kpiStrip,

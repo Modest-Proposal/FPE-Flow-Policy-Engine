@@ -96,6 +96,7 @@ export function summarize(qdiscs, read, sampled) {
         const mode = q.options?.diffserv;
         const item = {
             ...queueIdentity(q), mode: type(mode) == 'string' ? mode : null,
+            wash: q.options?.wash === true,
             ingress_from: sort(keys(redirects.sources[q.dev] ?? {})),
             bytes: number(q.bytes), packets: number(q.packets), drops: number(q.drops), backlog: number(q.backlog),
             tins: []

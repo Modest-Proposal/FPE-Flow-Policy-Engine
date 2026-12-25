@@ -193,7 +193,7 @@ func dispatchFPE(method string, params map[string]any, cfg Config) any {
 	case "versions":
 		ver := cfg.Version
 		if ver == "" {
-			ver = "0.2.4"
+			ver = "0.2.5"
 		}
 		return map[string]any{
 			"versions": map[string]string{
@@ -312,6 +312,28 @@ func buildStandaloneSettings(cfg Config) map[string]any {
 		}
 	}
 
+	qsnap := cfg.Queues.Snapshot()
+	cakeChecked := qsnap != nil && qsnap["error"] == nil
+	cakePresent := false
+	cakeWashDevices := []string{}
+	if cakeChecked {
+		if qs, ok := qsnap["queues"].([]map[string]any); ok {
+			if len(qs) > 0 {
+				cakePresent = true
+			}
+			for _, item := range qs {
+				if w, _ := item["wash"].(bool); w {
+					if dev, _ := item["device"].(string); dev != "" {
+						cakeWashDevices = append(cakeWashDevices, dev)
+					}
+				}
+			}
+		}
+		if mq, ok := qsnap["cake_mq"].([]string); ok && len(mq) > 0 {
+			cakePresent = true
+		}
+	}
+
 	return map[string]any{
 		"config": map[string]any{
 			"fpe": map[string]any{
@@ -374,6 +396,14 @@ func buildStandaloneSettings(cfg Config) map[string]any {
 			"external":  false,
 			"available": policyAvailable,
 			"path":      policyPath,
+		},
+		"readiness": map[string]any{
+			"flow_offloading":    false,
+			"flow_offloading_hw": false,
+			"cake_checked":       cakeChecked,
+			"cake_present":       cakePresent,
+			"cake_wash":          len(cakeWashDevices) > 0,
+			"cake_wash_devices":  cakeWashDevices,
 		},
 	}
 }

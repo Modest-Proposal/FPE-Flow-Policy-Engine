@@ -92,6 +92,7 @@ fped \
 | Invocation | Description |
 | --- | --- |
 | `fped --help` (`-h`) | Print usage summary and exit `0`. |
+| `fped --version` (`-V`) | Print `fped` build version, source revision, and linked `libnDPI` revision and exit `0`. |
 | `fped --check-policy FILE` (`-C FILE`) | Parse and validate a policy JSON file without starting enforcement. Prints `Valid policy (N rules)` on success (`0`), non-zero on error. Cannot be combined with runtime flags. |
 | `fped --check-native-profile [FILE]` | Validate a native `libnDPI` profile JSON file (or built-in defaults if `FILE` is omitted). Exits `0` if valid, `1` if `libnDPI` rejects a parameter, `2` on usage/JSON error. |
 | `fped ... --check-native` | Run full preflight validation (policy, native selectors, profile, interfaces, CPU affinity, BPF object, conntrack access) without attaching kernel hooks or modifying runtime files. |
@@ -113,9 +114,10 @@ fped \
 | Option | Short | Description |
 | --- | --- | --- |
 | `--tc-upload-interface NAME` | `-U` | Attach upload-side TC BPF ingress hook on `NAME`. May be repeated for multi-LAN setups (cannot be combined with `--tc-download-interface` when using explicit multi-hook mode). Defaults to `--native-capture` when capturing on `lan`. |
-| `--tc-wan-interface NAME` | `-J` | Attach download-side TC BPF ingress hook on `NAME`. May be repeated for multi-WAN setups; requires at least one `--tc-upload-interface` and cannot be combined with `--tc-download-interface`. |
+| `--tc-wan-interface NAME` | `-J` | Attach download-side TC BPF ingress hook on `NAME` (supports Ethernet, `ARPHRD_PPP` / PPPoE, and `ARPHRD_NONE` / WireGuard/TUN L3 devices). May be repeated for multi-WAN setups; requires at least one `--tc-upload-interface` and cannot be combined with `--tc-download-interface`. Missing secondary WAN interfaces hot-attach automatically when they appear. |
 | `--tc-download-interface NAME` | `-I` | Alternate single download-side TC BPF interface (cannot equal `--wan-interface` or `--tc-upload-interface`). |
-| `--tc-strict-wash` | — | Clear non-zero DSCP to `CS0` (preserving ECN bits) on supported IPv4/IPv6 TCP/UDP packets that have no active or unexpired FPE decision. Active `Observe` rules exempt traffic, and `Mark` rules still honor their `preserve` mask. Off by default. Leave SQM/CAKE wash off when using FPE marks. |
+| `--tc-strict-wash` | — | Clear non-zero DSCP to `CS0` (preserving ECN bits) on supported IPv4/IPv6 TCP/UDP packets that have no active or unexpired FPE decision. Active `Observe` rules exempt traffic, and `Mark` rules still honor their `preserve` mask. Off by default. Overrides `--tc-dscp-mirror`. Leave SQM/CAKE wash off when using FPE marks. |
+| `--tc-dscp-mirror` | — | Mirror non-zero external DSCP marks (e.g. inbound game/voice traffic) onto the `CS0` opposite direction for unmatched or guessed flows so CAKE shapes both directions cleanly. Explicit `Mark` and `Observe` rules always take precedence, and `--tc-strict-wash` overrides mirror mode. Enabled by default in OpenWrt (`option dscp_mirror '1'`). |
 | `--tc-early-object PATH` | — | Optional enhanced TC BPF object (`mark_ct.bpf.o`) for Packet #1 IPv4 SNAT and routed IPv6 WAN-reply early marking. Falls back cleanly to `--tc-bpf-object` if kernel BTF/`kallsyms` capabilities are absent. |
 | `--flow-limit 1-65536` | `-L` | Maximum concurrent flows tracked in the mark cache and DPI table. Must be `>= --native-workers`. |
 | `--mark-ttl 1-3600` | `-T` | Default decision TTL in seconds before an inactive entry expires from the TC BPF map. |
@@ -148,7 +150,8 @@ fped \
 | --- | --- |
 | `FPE_STATUS_FILE` | Path where `fped` atomically writes JSON runtime status (e.g. `/run/fpe/status.json`). Written once on startup (`detailed: false`) and refreshed with full worker/TC/query telemetry (`detailed: true`) on `SIGUSR1`. Removed on clean exit. |
 | `FPE_RESTART_STATE` | Path in a private directory (`0700`) used to save and restore eligible confirmed TC BPF decisions across a clean `SIGTERM`/`SIGINT` restart (requires `timestamp` conntrack mode and matching config signature). |
-| `FPE_RETENTION` | Set to `0` to disable global default follow-up DSCP inheritance (default enabled, 30 s window unless overridden per rule). |
+| `FPE_RETENTION` | Set to `0` to disable global default follow-up DSCP inheritance (default enabled unless overridden per rule). |
+| `FPE_RETENTION_SECONDS` | Global default follow-up DSCP inheritance window in seconds (`1..3600`, default `15`) when `FPE_RETENTION` is enabled. |
 
 > **Note:** `FPE_LEARNING_DIR` is a retired legacy variable and must remain unset; `fped` refuses to start if it is set.
 

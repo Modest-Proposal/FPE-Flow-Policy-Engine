@@ -1,0 +1,32 @@
+name: Hardware & Throughput Compatibility Report
+description: Share verified hardware, OpenWrt target, link speed, and CPU/RAM observations
+labels: ["hardware-report"]
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: Router / Host Model & Architecture
+      placeholder: "e.g. GL.iNet Flint 2 (MT6000) — aarch64_cortex-a53 / Intel N100 — x86_64"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OpenWrt / Linux Version & Kernel
+      placeholder: "e.g. OpenWrt 25.12.6 (stock kernel 6.12.112)"
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: WAN Topology & Speed
+      placeholder: "e.g. 500/500 Mbps Fiber PPPoE + CAKE diffserv4, or 1 Gbps DHCP + WireGuard PBR"
+    validations:
+      required: true
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Observed CPU, RAM & Stability
+      description: "Share `fped` RSS (MiB), CPU % under load, worker count, and any drops or CAKE tin observations."
+    validations:
+      required: true

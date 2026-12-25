@@ -114,7 +114,7 @@ static bool add_ingress(struct tc_backend *backend, const char *name, bool lan)
         if (!strcmp(backend->hooks[i].name, name))
             return false;
     struct ingress_hook *hook = &backend->hooks[backend->hook_count++];
-    strcpy(hook->name, name);
+    snprintf(hook->name, sizeof(hook->name), "%s", name);
     hook->lan = lan;
     hook->link = -1;
     return true;
@@ -141,6 +141,17 @@ static void sync_ingress(struct tc_backend *backend)
         hook->l3 = l3;
         if (!index)
             hook->error = 0;
+    }
+    if (backend->upload_count > 1 && backend->lan_domain) {
+        bool lan_attached = false;
+        for (unsigned int i = 0; i < backend->hook_count; ++i) {
+            if (backend->hooks[i].lan && backend->hooks[i].link >= 0) {
+                lan_attached = true;
+                break;
+            }
+        }
+        if (!lan_attached)
+            backend->lan_domain = 0;
     }
     for (unsigned int i = 0; i < backend->hook_count; ++i) {
         struct ingress_hook *hook = &backend->hooks[i];
@@ -234,9 +245,9 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
         backend->download_index = download ? if_nametoindex(download) : backend->wan_index;
         if (!backend->wan_index || !backend->upload_index || !backend->download_index)
             return false;
-        strcpy(backend->wan, wan);
-        strcpy(backend->upload, upload ? upload : wan);
-        strcpy(backend->download, download ? download : wan);
+        snprintf(backend->wan, sizeof(backend->wan), "%s", wan);
+        snprintf(backend->upload, sizeof(backend->upload), "%s", upload ? upload : wan);
+        snprintf(backend->download, sizeof(backend->download), "%s", download ? download : wan);
     }
     return true;
 }

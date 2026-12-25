@@ -6,8 +6,10 @@ const path = require('node:path');
 const resources = path.resolve(__dirname, '../luci/root/www/luci-static/resources/fpe');
 const providerSource = fs.readFileSync(path.join(resources, 'provider.js'), 'utf8');
 const rulesSource = fs.readFileSync(path.join(resources, 'flowrules.js'), 'utf8');
+const cakeSource = fs.readFileSync(path.join(resources, 'cake.js'), 'utf8');
 const baseclass = { extend: value => value };
 const rules = new Function('baseclass', rulesSource)(baseclass);
+const cake = new Function('baseclass', cakeSource)(baseclass);
 const birth = '0123456789abcdef0123456789abcdef';
 const lan = '192.0.2.10';
 
@@ -65,8 +67,8 @@ const rpc = {declare: ({method,params}) => async (...args) => {
     bytes += Buffer.byteLength(JSON.stringify(page));
     return { source:'native', state:'ready', page };
 }};
-const provider = new Function('baseclass','rpc','flowrules','L','Date','performance',providerSource)(
-    baseclass, rpc, rules, {}, {now:()=>wall}, {now:()=>clock}
+const provider = new Function('baseclass','rpc','flowrules','cake','L','Date','performance',providerSource)(
+    baseclass, rpc, rules, cake, {}, {now:()=>wall}, {now:()=>clock}
 );
 const refresh = () => { wall += 3000; clock += 3000; };
 const query = (limit, start, filters={}, rule=null, mode='reuse') =>

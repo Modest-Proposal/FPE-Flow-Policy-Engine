@@ -197,7 +197,11 @@ static struct native_query *open_query(const char *path, const char *device, con
     if (query->listener < 0)
         goto error;
     struct sockaddr_un address = { .sun_family = AF_UNIX };
-    strcpy(address.sun_path, path);
+    if (strlen(path) >= sizeof(address.sun_path)) {
+        errno = ENAMETOOLONG;
+        goto error;
+    }
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
     mode_t mask = umask(0177);
     int status = bind(query->listener, (const struct sockaddr *)&address, sizeof(address));
     int bind_error = errno;

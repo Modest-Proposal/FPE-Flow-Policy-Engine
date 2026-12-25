@@ -102,8 +102,8 @@ func TestRoutesAndCoreRPCs(t *testing.T) {
 
 	// Settings RPC
 	settings := postRPC(t, h, "luci.fpe", "settings", nil)
-	if settings["config"] == nil || settings["state"] == nil {
-		t.Fatalf("expected settings config and state: %+v", settings)
+	if settings["config"] == nil || settings["state"] == nil || settings["readiness"] == nil {
+		t.Fatalf("expected settings config, state, and readiness: %+v", settings)
 	}
 
 	// Flows RPC (disabled when socket missing)

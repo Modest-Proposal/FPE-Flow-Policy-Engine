@@ -38,10 +38,6 @@ function icon(name) {
 
 function versions() {
 	const display = E('span', { class: 'fpe-component-versions fpe-advanced-only' });
-	const labels = {
-		fpe: _('FPE engine'),
-		'luci-app-fpe': _('LuCI interface')
-	};
 	versionRequest ??= readVersions().catch(() => null);
 	versionRequest.then(result => {
 		const installed = result?.versions;
@@ -49,6 +45,12 @@ function versions() {
 			display.textContent = _('Component versions unavailable');
 			return;
 		}
+		const uiKey = ('luci-app-fpe' in installed) ? 'luci-app-fpe' :
+			('fpe-web' in installed) ? 'fpe-web' : 'luci-app-fpe';
+		const labels = {
+			fpe: _('FPE engine'),
+			[uiKey]: uiKey === 'fpe-web' ? _('Web interface') : _('LuCI interface')
+		};
 		for (const [component, label] of Object.entries(labels)) {
 			const raw = installed[component];
 			const ver = typeof raw === 'string' ? raw.replace(/-r1$/, '') : raw;

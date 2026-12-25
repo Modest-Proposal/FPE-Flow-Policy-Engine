@@ -8,7 +8,7 @@ import (
 
 func TestSummarizeCakeAndRedirect(t *testing.T) {
 	rawQdiscs := `[
-		{"kind":"cake","handle":"8001:","dev":"ifb4eth0","parent":"root","bytes":123456,"packets":100,"drops":2,"backlog":0,"options":{"diffserv":"diffserv4"},"tins":[{"sent_bytes":1000,"sent_packets":10,"drops":0,"ecn_mark":0,"backlog_bytes":0,"avg_delay_us":120,"peak_delay_us":200,"base_delay_us":50,"target_us":5000,"threshold_rate":1000000}]},
+		{"kind":"cake","handle":"8001:","dev":"ifb4eth0","parent":"root","bytes":123456,"packets":100,"drops":2,"backlog":0,"options":{"diffserv":"diffserv4","wash":true},"tins":[{"sent_bytes":1000,"sent_packets":10,"drops":0,"ecn_mark":0,"backlog_bytes":0,"avg_delay_us":120,"peak_delay_us":200,"base_delay_us":50,"target_us":5000,"threshold_rate":1000000}]},
 		{"kind":"ingress","handle":"ffff:","dev":"eth0","parent":"ffff:fff1"},
 		{"kind":"fq_codel","handle":"0:","dev":"eth1","parent":"root"}
 	]`
@@ -33,6 +33,9 @@ func TestSummarizeCakeAndRedirect(t *testing.T) {
 	qs := got["queues"].([]map[string]any)
 	if len(qs) != 1 {
 		t.Fatalf("expected 1 cake queue, got %d", len(qs))
+	}
+	if wash, _ := qs[0]["wash"].(bool); !wash {
+		t.Fatalf("expected wash=true on cake queue, got %v", qs[0]["wash"])
 	}
 	ingress := qs[0]["ingress_from"].([]string)
 	if len(ingress) != 1 || ingress[0] != "eth0" {

@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a defect in fped, eBPF marking, LuCI, fpe-web, or OpenWrt packaging
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform & Router / Hardware
+      placeholder: "e.g. OpenWrt 25.12.6 on GL.iNet Flint 2 (MT6000) / NanoPi R6S / Debian 12 x86_64"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: FPE & Kernel Versions
+      placeholder: "e.g. fpe 0.2.4-r1, luci-app-fpe 0.2.4-r1, kernel 6.12.112"
+    validations:
+      required: true
+  - type: dropdown
+    id: offloading
+    attributes:
+      label: Is Firewall Routing/NAT Flow Offloading disabled?
+      options:
+        - "Yes — software & hardware flow offloading are OFF"
+        - "No — offloading is currently ON"
+        - "Not applicable (standalone Linux)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Diagnostics & Logs
+      description: "Paste output of `logread | grep -i fpe | tail -n 30` and `ubus call luci.fpe metrics` (or `/var/run/fpe-native/enforcement.json`). Please redact private IPs/MACs if needed."
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: "1. ...\n2. ..."

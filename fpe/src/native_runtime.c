@@ -130,7 +130,7 @@ int native_check_capture(const char *device, uint8_t *mac)
         fprintf(stderr, "Invalid native capture interface name: %s\n", device);
         return -1;
     }
-    strcpy(request.ifr_name, device);
+    snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", device);
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     bool ethernet = fd >= 0 && ioctl(fd, SIOCGIFHWADDR, &request) == 0 &&
                     request.ifr_hwaddr.sa_family == ARPHRD_ETHER;

@@ -77,7 +77,7 @@ echo "Checking FPE feed for OpenWrt ${BRANCH} (${ARCH})..."
 if ! fetch "$FEED_URL" "$TMPDIR/packages.adb" 2>/dev/null || [ ! -s "$TMPDIR/packages.adb" ]; then
 	echo "Error: no FPE package feed found for OpenWrt ${BRANCH} (${ARCH})." >&2
 	echo "Expected: ${FEED_URL}" >&2
-	echo "Check https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases for supported targets." >&2
+	echo "Check ${BASE}/#build-index for supported OpenWrt targets." >&2
 	exit 1
 fi
 

@@ -815,7 +815,7 @@ function build(view, flow, draft, options = {}) {
 	const applyPriority = button('Apply priorities',guard(async()=>{
 		if (!priorities.size) return;
 		const next=stagedRules();
-		if (confirm('Apply the staged priorities to the router?')) await applyRules(next);
+		await applyRules(next);
 	}));
 	const discardPriority=button('Discard staged priorities',()=>{
 		clearPriorities();renderRules();setPriorityStatus('Staged priorities discarded.');
@@ -961,8 +961,7 @@ function build(view, flow, draft, options = {}) {
 			validateConditions(); options.filter({name:'Live filter',match:'all',when:conditions.slice(),dscp:null});return;
 		}
 		const {rule:r,next}=candidate();
-		if (confirm('Save and apply '+r.name+' on the router?'))
-			await applyRules(next, editing>=0 && rules[editing].name!==r.name ? {old:rules[editing].name,new:r.name} : null,true);
+		await applyRules(next, editing>=0 && rules[editing].name!==r.name ? {old:rules[editing].name,new:r.name} : null,true);
 	}
 
 	function guard(fn) { return async () => { try { await fn(); } catch(e) { result.textContent = e.message; } }; }
@@ -1192,8 +1191,34 @@ function build(view, flow, draft, options = {}) {
 	nextStep.classList.add('cbi-button-action');
 	const applyDraft=button('Apply rule',guard(saveRule));
 	applyDraft.classList.add('cbi-button-action');
+	const templateDefs = [
+		{ label: 'Prioritize App (Video/CS4)', name: 'Priority App', dscp: '32', field: '/app_name', op: 'ieq', hint: 'Enter an application name (or pick one below), then click Add condition.' },
+		{ label: 'Gaming Device (Video/CS4)', name: 'Gaming Device', dscp: '32', field: '/local_ip', op: 'eq', hint: 'Enter your gaming device LAN IP (e.g. 192.168.1.50) and click Add condition. Early-eligible!' },
+		{ label: 'Bulk / NAS Subnet (Bulk/CS1)', name: 'Bulk / NAS Traffic', dscp: '8', field: '/local_ip', op: 'cidr', hint: 'Enter a LAN IP or subnet in CIDR form (e.g. 192.168.1.200/32) and click Add condition. Bypasses DPI!' },
+		{ label: 'Priority UDP Ports (Video/CS4)', name: 'Priority UDP Ports', dscp: '32', field: '/other_port', op: 'ge', seed: [{ path: '/ip_protocol', op: 'eq', value: 17, join: 'and' }], hint: 'UDP protocol added. Enter the starting port (then optionally add an upper bound with <=) and click Add condition.' }
+	];
+	const templateBar = filterOnly ? null : E('div', { class: 'fpe-template-bar', role: 'group', 'aria-label': 'Quick rule templates' }, [
+		element('span', 'Quick templates:', { class: 'fpe-template-label' }),
+		...templateDefs.map(tpl => button(tpl.label, () => {
+			if (editing >= 0) return;
+			name.value = tpl.name;
+			setMarkingAction(action, tpl.dscp);
+			action.onchange();
+			if (tpl.seed) {
+				conditions = structuredClone(tpl.seed);
+				renderConditions();
+			}
+			picker.value = tpl.field;
+			path.value = tpl.field;
+			op.value = tpl.op;
+			sourceValue();
+			beginDraft();
+			result.textContent = tpl.hint;
+			value.focus();
+		}))
+	]);
 	const conditionControls=E('div',{class:'fpe-tools'},[addButton,button('Add group',guard(addGroup)),cancelCondition]);
-	const stepPanels=[E('section',{class:'fpe-section'},[stepHeadings[0],form,conditionControls,conditionOrderHelp,conditionList]),
+	const stepPanels=[E('section',{class:'fpe-section'},[stepHeadings[0],...(templateBar ? [templateBar] : []),form,conditionControls,conditionOrderHelp,conditionList]),
 		E('section',{class:'fpe-section'},[stepHeadings[1],actions,cakeRef]),
 		E('section',{class:'fpe-section'},[stepHeadings[2],policyPlan,element('h4','Conflicts and sampled outcomes'),draftOutcomes])];
 	const wizardStepItems = titles.map((title, idx) => E('li', { class: 'fpe-wizard-step', 'data-step-state': idx === 0 ? 'active' : 'pending' }, [
@@ -1204,6 +1229,7 @@ function build(view, flow, draft, options = {}) {
 	function showStep(index, focus=false) {
 		if (step===2 && index!==2) reviewRequest++;
 		step=index;
+		if (templateBar) templateBar.hidden = editing >= 0;
 		stepPanels.forEach((panel,i)=>{panel.hidden=i!==step;});
 		wizardStepItems.forEach((item,i)=>item.setAttribute('data-step-state', i<step ? 'done' : i===step ? 'active' : 'pending'));
 		stepStatus.textContent='Step '+(step+1)+' of '+titles.length;
@@ -1333,12 +1359,12 @@ function build(view, flow, draft, options = {}) {
 		])
 	]);
 	editor.append(element('h3','Rules saved on the router'),rulesDefaults,
-		E('p',{class:'fpe-annotation'},['Lower priority numbers run first. Drag handles to reorder',
+		E('p',{class:'fpe-annotation'},['Lower priority numbers run first. Drag handles or use ↑/↓ buttons to reorder',
 			E('span',{class:'fpe-basic-only'},', or switch to Advanced mode for inline priority numbers and conflict audits'),'.']),
 		...(organization?[organization.panel]:[]),
 		ruleToolbar,tagControls,starterBox,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
 		formBox,result,policyTools,reviewer.panel);
-	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=38')}),pageHeading,nav,editor,devicePage,help);
+	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=39')}),pageHeading,nav,editor,devicePage,help);
 	organization?.update(rules);
 	setSample(flow);renderConditions();renderRules();show();enforcementState();
 	result.textContent=savedPolicy.error;

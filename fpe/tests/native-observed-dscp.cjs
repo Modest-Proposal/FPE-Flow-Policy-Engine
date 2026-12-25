@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const resources = path.resolve(__dirname, '../luci/root/www/luci-static/resources');
 const providerSrc = fs.readFileSync(path.join(resources, 'fpe/provider.js'), 'utf8');
+const cakeSrc = fs.readFileSync(path.join(resources, 'fpe/cake.js'), 'utf8');
 const liveflowsSrc = fs.readFileSync(path.join(resources, 'view/fpe/liveflows.js'), 'utf8');
 
 const page = {
@@ -43,8 +44,9 @@ const rpc = {
 		return {};
 	}
 };
-const provider = new Function('baseclass', 'rpc', 'flowrules', 'L', providerSrc)(
-	{ extend: o => o }, rpc, { decision: () => ({}) }, { url: (...a) => a.join('/') }
+const cake = new Function('baseclass', cakeSrc)({ extend: o => o });
+const provider = new Function('baseclass', 'rpc', 'flowrules', 'cake', 'L', providerSrc)(
+	{ extend: o => o }, rpc, { decision: () => ({}) }, cake, { url: (...a) => a.join('/') }
 );
 
 async function verify() {
@@ -155,8 +157,8 @@ async function verifyRates() {
 		if (reply instanceof Error) throw reply;
 		return reply;
 	}};
-	const rates = new Function('baseclass','rpc','flowrules','L','Date','performance',providerSrc)(
-		{extend:o=>o},rateRpc,{}, {}, {now:()=>wall}, {now:()=>clock}
+	const rates = new Function('baseclass','rpc','flowrules','cake','L','Date','performance',providerSrc)(
+		{extend:o=>o},rateRpc,{}, cake, {}, {now:()=>wall}, {now:()=>clock}
 	);
 	const ready = (flows, headers = {}) => ({source:'native',state:'ready',page:{...page,flows,...headers}});
 	const list = query => rates.queryFlows(50,0,{feed:'active',prefixes:'192.168.1.0/24,2001:db8:1::/64',...query});

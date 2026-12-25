@@ -3,29 +3,438 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Flow Policy Engine (FPE) — OpenWrt 25.12 Package Feed</title>
+  <title>Flow Policy Engine (FPE) — Deep Packet Inspection &amp; Early DSCP Marking</title>
+  <meta name="description" content="Native libnDPI and TC BPF/TCX flow classification and early DSCP marking for OpenWrt 25.12+ and Linux routers. Signed apk v3 feed with LuCI management.">
   <style>
-    :root { color-scheme: light dark; }
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 2.5rem auto; padding: 0 1.25rem; line-height: 1.6; }
-    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    pre { padding: 0.9rem 1rem; border-radius: 8px; overflow-x: auto; background: rgba(127,127,127,0.12); }
-    a { color: #2563eb; }
-    @media (prefers-color-scheme: dark) { a { color: #60a5fa; } }
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-subtle: #eff1f5;
+      --border: rgba(15, 23, 42, 0.11);
+      --text: #1d1d1f;
+      --muted: #5c6370;
+      --accent: #0071e3;
+      --accent-hover: #005bb8;
+      --accent-soft: rgba(0, 113, 227, 0.11);
+      --ok: #15803d;
+      --ok-soft: rgba(22, 163, 74, 0.12);
+      --code-bg: #11161f;
+      --code-text: #e6edf3;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+      --radius: 14px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #12151a;
+        --surface: #1b1f27;
+        --surface-subtle: #242934;
+        --border: rgba(255, 255, 255, 0.11);
+        --text: #f3f4f6;
+        --muted: #9aa3b2;
+        --accent: #3b9eff;
+        --accent-hover: #60b1ff;
+        --accent-soft: rgba(59, 158, 255, 0.16);
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.16);
+        --code-bg: #0c0f14;
+        --code-text: #e6edf3;
+        --shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 4rem;
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 2rem;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.5rem;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.82rem;
+      font-weight: 600;
+      margin-bottom: 0.85rem;
+    }
+    h1 {
+      margin: 0 0 0.65rem;
+      font-size: clamp(1.75rem, 4vw, 2.35rem);
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+    .lead {
+      margin: 0 0 1.25rem;
+      font-size: 1.05rem;
+      color: var(--muted);
+      max-width: 68ch;
+    }
+    .pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin: 0 0 1.35rem;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.22rem 0.65rem;
+      border-radius: 999px;
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .pill-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: transparent;
+      font-family: inherit;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      margin-top: 1.25rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.58rem 1rem;
+      border-radius: 10px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem 1.35rem;
+      box-shadow: var(--shadow);
+    }
+    .card h2, .section h2 {
+      margin: 0 0 0.55rem;
+      font-size: 1.12rem;
+      letter-spacing: -0.015em;
+    }
+    .card h3 {
+      margin: 0 0 0.4rem;
+      font-size: 0.98rem;
+    }
+    .card p, .section p { margin: 0 0 0.75rem; color: var(--muted); font-size: 0.94rem; }
+    .card p:last-child, .section p:last-child { margin-bottom: 0; }
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem 1.65rem;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.25rem;
+    }
+    .code-wrap {
+      position: relative;
+      margin: 0.65rem 0 0.85rem;
+    }
+    pre {
+      margin: 0;
+      padding: 0.95rem 4.8rem 0.95rem 1.05rem;
+      border-radius: 10px;
+      overflow-x: auto;
+      background: var(--code-bg);
+      color: var(--code-text);
+      font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86rem;
+      line-height: 1.55;
+    }
+    code {
+      font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+    }
+    p code, li code {
+      padding: 0.1rem 0.35rem;
+      border-radius: 5px;
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+    .copy-btn {
+      position: absolute;
+      top: 0.55rem;
+      right: 0.55rem;
+      padding: 0.3rem 0.65rem;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.1);
+      color: #f3f4f6;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.2); }
+    ul {
+      margin: 0.4rem 0 0.2rem;
+      padding-left: 1.25rem;
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+    li { margin-bottom: 0.35rem; }
+    .callout {
+      margin: 0.75rem 0 1rem;
+      padding: 0.75rem 0.95rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 0.9rem;
+      color: var(--text);
+    }
+    .table-wrap {
+      overflow-x: auto;
+      margin: 0.75rem 0 0.25rem;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      text-align: left;
+    }
+    th, td {
+      padding: 0.65rem 0.8rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-subtle);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    td code {
+      padding: 0.1rem 0.35rem;
+      border-radius: 5px;
+      background: var(--surface-subtle);
+      color: var(--text);
+      white-space: nowrap;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer {
+      margin-top: 2rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
   </style>
 </head>
 <body>
-  <h1>Flow Policy Engine (FPE) — OpenWrt 25.12 Feed</h1>
-  <p>Signed <code>apk</code> v3 package feed for <code>fpe</code> and <code>luci-app-fpe</code> on OpenWrt 25.12+.</p>
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">OpenWrt 25.12+ Signed apk v3 Feed</div>
+      <h1>Flow Policy Engine (FPE)</h1>
+      <p class="lead">
+        Native <code>libnDPI</code> Deep Packet Inspection and early Linux TC BPF/TCX DSCP marking for OpenWrt 25.12+ and Linux routers.
+        Classify gaming, VoIP, video calls, streaming, and bulk downloads automatically before CAKE shapes your link.
+      </p>
+      <div class="pills" aria-label="Supported architectures and features">
+        <span class="pill pill-ok">Stock OpenWrt Kernel</span>
+        <span class="pill">aarch64_generic</span>
+        <span class="pill">aarch64_cortex-a53</span>
+        <span class="pill">aarch64_cortex-a72</span>
+        <span class="pill">aarch64_cortex-a76</span>
+        <span class="pill">x86_64</span>
+      </div>
 
-  <h2>Quick Setup (OpenWrt 25.12+)</h2>
-  <pre><code>uclient-fetch -O - {{FEED_BASE}}/setup.sh | sh</code></pre>
-  <p>This installs the feed public key (<a href="fpe-feed.pem"><code>fpe-feed.pem</code></a>), adds the matching architecture repository under <code>/etc/apk/repositories.d/fpe.list</code>, registers both in <code>/etc/sysupgrade.conf</code>, and installs <code>fpe</code> and <code>luci-app-fpe</code> without <code>--allow-untrusted</code>.</p>
+      <h2 style="margin:0 0 0.35rem;font-size:1rem;">Quick Install &amp; Upgrade (OpenWrt 25.12+)</h2>
+      <div class="code-wrap">
+        <pre><code id="cmd-quick">uclient-fetch -O - {{FEED_BASE}}/setup.sh | sh</code></pre>
+        <button class="copy-btn" type="button" data-copy="cmd-quick" aria-label="Copy quick install command">Copy</button>
+      </div>
+      <p style="margin:0;color:var(--muted);font-size:0.88rem;">
+        Installs the ECDSA P-256 signing key (<a href="fpe-feed.pem"><code>fpe-feed.pem</code></a>), adds <code>/etc/apk/repositories.d/fpe.list</code> for your router's architecture, registers both in <code>/etc/sysupgrade.conf</code>, and installs or upgrades <code>fpe</code> and <code>luci-app-fpe</code> with zero <code>--allow-untrusted</code> flags.
+      </p>
 
-  <h2>Manual Setup</h2>
-  <pre><code>uclient-fetch -O /etc/apk/keys/fpe-feed.pem {{FEED_BASE}}/fpe-feed.pem
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine">GitHub Repository</a>
+        <a class="btn" href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases">Releases &amp; Checksums</a>
+        <a class="btn" href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/blob/main/docs/fped-cli.md">Standalone Linux / CLI Guide</a>
+        <a class="btn" href="fpe-feed.pem">Feed Public Key</a>
+      </div>
+    </section>
+
+    <div class="grid">
+      <article class="card">
+        <h3>Early TC BPF/TCX Marking</h3>
+        <p>Stamps DSCP on LAN uploads and WAN downloads (including PPPoE and WireGuard L3 tunnels) on stock kernels with zero kmod builds.</p>
+      </article>
+      <article class="card">
+        <h3>Modern LuCI Interface</h3>
+        <p>Live Flows table with bidirectional rates, interactive Rule Wizard with starter templates, live CAKE tin stats, and 1-click onboarding.</p>
+      </article>
+      <article class="card">
+        <h3>Safe to Try &amp; Reversible</h3>
+        <p>Makes zero permanent changes to firewall rules, routing, or SQM. Stopping <code>fpe</code> detaches all TC BPF hooks immediately.</p>
+      </article>
+    </div>
+
+    <section class="section" id="build-index">
+      <h2>Build Index — Which Package Does My Router Need?</h2>
+      <p>
+        If you use the Quick Install command above, <code>setup.sh</code> detects your router's exact architecture automatically.
+        For manual downloads from <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases">GitHub Releases</a>, run <code>cat /etc/apk/arch</code> on your router and pick the matching row below (plus <code>luci-app-fpe-*-openwrt-all.apk</code>, which works on every architecture).
+      </p>
+      <div class="callout">
+        <strong>Important for big.LITTLE ARM routers:</strong> Always match <code>cat /etc/apk/arch</code>, <em>not</em> the CPU core name on a spec sheet.
+        Heterogeneous big.LITTLE SoCs such as the <strong>NanoPi R6S</strong> (RK3588S: A76+A55) and <strong>NanoPi R4S</strong> (RK3399: A72+A53) run OpenWrt's <code>aarch64_generic</code> build &mdash; <strong>not</strong> <code>aarch64_cortex-a76</code> or <code>aarch64_cortex-a72</code>.
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>/etc/apk/arch</code></th>
+              <th>OpenWrt Targets</th>
+              <th>Example Hardware</th>
+              <th>Release Package / Feed</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>aarch64_generic</code></td>
+              <td><code>rockchip/armv8</code>, <code>armsr/armv8</code>, other big.LITTLE &amp; generic ARM64</td>
+              <td>NanoPi R4S / R5S / R6S, Orange Pi 5, ARM64 VMs</td>
+              <td><code>fpe-*-openwrt-aarch64_generic.apk</code><br><a href="openwrt-25.12/aarch64_generic/packages.adb">Feed index</a></td>
+            </tr>
+            <tr>
+              <td><code>aarch64_cortex-a53</code></td>
+              <td><code>mediatek/filogic</code>, <code>qualcommax/ipq807x</code>, <code>ipq60xx</code></td>
+              <td>OpenWrt One, GL.iNet Flint 2 (MT6000), Banana Pi R3/R4, Linksys E8450</td>
+              <td><code>fpe-*-openwrt-aarch64_cortex-a53.apk</code><br><a href="openwrt-25.12/aarch64_cortex-a53/packages.adb">Feed index</a></td>
+            </tr>
+            <tr>
+              <td><code>aarch64_cortex-a72</code></td>
+              <td><code>bcm27xx/bcm2711</code>, <code>mvebu/cortexa72</code></td>
+              <td>Raspberry Pi 4 / CM4, Ten64</td>
+              <td><code>fpe-*-openwrt-aarch64_cortex-a72.apk</code><br><a href="openwrt-25.12/aarch64_cortex-a72/packages.adb">Feed index</a></td>
+            </tr>
+            <tr>
+              <td><code>aarch64_cortex-a76</code></td>
+              <td><code>bcm27xx/bcm2712</code></td>
+              <td>Raspberry Pi 5 / CM5 (homogeneous A76 only)</td>
+              <td><code>fpe-*-openwrt-aarch64_cortex-a76.apk</code><br><a href="openwrt-25.12/aarch64_cortex-a76/packages.adb">Feed index</a></td>
+            </tr>
+            <tr>
+              <td><code>x86_64</code></td>
+              <td><code>x86/64</code></td>
+              <td>Intel/AMD mini-PC routers (N100, J4125), x86_64 VMs</td>
+              <td><code>fpe-*-openwrt-x86_64.apk</code><br><a href="openwrt-25.12/x86_64/packages.adb">Feed index</a></td>
+            </tr>
+            <tr>
+              <td><code>noarch</code> (all)</td>
+              <td>All OpenWrt 25.12+ targets</td>
+              <td>LuCI web interface (install alongside matching <code>fpe</code>)</td>
+              <td><code>luci-app-fpe-*-openwrt-all.apk</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Before You Start (OpenWrt Checklist)</h2>
+      <ul>
+        <li><strong>Disable Flow Offloading:</strong> Set <code>flow_offloading=0</code> and <code>flow_offloading_hw=0</code> in Firewall settings. Offloaded flows bypass Linux TC ingress and <code>AF_PACKET</code>.</li>
+        <li><strong>Pair with CAKE SQM:</strong> Use <code>sqm-scripts</code> (<code>layer_cake.qos</code>) with <code>nowash</code> on ingress/egress so CAKE preserves FPE's DSCP marks and sorts traffic across your configured DiffServ tins (<code>diffserv3</code>, <code>diffserv4</code>, or <code>diffserv8</code>).</li>
+        <li><strong>Hardware target:</strong> Recommended for 64-bit ARM or x86_64 routers with <strong>256 MiB+ RAM</strong> (OpenWrt One, GL.iNet Flint 2, NanoPi R4S/R6S, Raspberry Pi 4/5, x86_64 mini-PCs).</li>
+        <li><strong>Zero-CLI setup:</strong> After installing, open <strong>LuCI &rarr; Network &rarr; Flow Policy Engine</strong> and click <strong>Enable &amp; Start FPE</strong>.</li>
+      </ul>
+    </section>
+
+    <section class="section">
+      <h2>Manual Feed Setup</h2>
+      <p>Prefer to inspect and run each step manually instead of piping <code>setup.sh</code>?</p>
+      <div class="code-wrap">
+        <pre><code id="cmd-manual">uclient-fetch -O /etc/apk/keys/fpe-feed.pem {{FEED_BASE}}/fpe-feed.pem
 echo "{{FEED_BASE}}/openwrt-25.12/$(cat /etc/apk/arch)/packages.adb" &gt; /etc/apk/repositories.d/fpe.list
-apk update &amp;&amp; apk add fpe luci-app-fpe</code></pre>
+apk update &amp;&amp; apk add -u fpe luci-app-fpe</code></pre>
+        <button class="copy-btn" type="button" data-copy="cmd-manual" aria-label="Copy manual setup commands">Copy</button>
+      </div>
+    </section>
 
-  <p>Source code, documentation, and release checksums: <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine">Modest-Proposal/FPE-Flow-Policy-Engine</a>.</p>
+    <section class="section" id="clean-uninstall">
+      <h2>Clean Uninstall</h2>
+      <p>Remove FPE, its LuCI app, and the signed feed cleanly at any time:</p>
+      <div class="code-wrap">
+        <pre><code id="cmd-uninstall">/etc/init.d/fpe stop &amp;&amp; /etc/init.d/fpe disable
+apk del luci-app-fpe fpe
+rm -f /etc/apk/repositories.d/fpe.list /etc/apk/keys/fpe-feed.pem
+sed -i '\|/etc/apk/keys/fpe-feed\.pem|d; \|/etc/apk/repositories\.d/fpe\.list|d' /etc/sysupgrade.conf
+rm -rf /etc/fpe /etc/config/fpe</code></pre>
+        <button class="copy-btn" type="button" data-copy="cmd-uninstall" aria-label="Copy uninstall commands">Copy</button>
+      </div>
+    </section>
+
+    <footer>
+      <p>
+        Flow Policy Engine &middot;
+        <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine">Source Code</a> &middot;
+        <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/blob/main/SECURITY.md">Security Policy</a> &middot;
+        <a href="https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/issues">Report an Issue</a>
+      </p>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      document.querySelectorAll('.copy-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var el = document.getElementById(btn.getAttribute('data-copy'));
+          if (!el || !navigator.clipboard) return;
+          navigator.clipboard.writeText(el.textContent).then(function () {
+            btn.textContent = 'Copied!';
+            setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+          });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>

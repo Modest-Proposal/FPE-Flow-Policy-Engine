@@ -468,6 +468,34 @@ function runtimeSettings(uci, state, backend) {
         effective, marking };
 }
 
+function systemReadiness(uci) {
+    let flow_offloading = false;
+    let flow_offloading_hw = false;
+    uci.foreach('firewall', 'defaults', s => {
+        if (s.flow_offloading == '1')
+            flow_offloading = true;
+        if (s.flow_offloading_hw == '1')
+            flow_offloading_hw = true;
+    });
+    const q = queueStats();
+    const cake_checked = type(q) == 'object' && !q.error && type(q.queues) == 'array';
+    const cake_wash_devices = [];
+    if (cake_checked) {
+        for (let item in q.queues)
+            if (item.wash === true && item.device)
+                push(cake_wash_devices, item.device);
+    }
+    const cake_present = cake_checked && (length(q.queues) > 0 || (type(q.cake_mq) == 'array' && length(q.cake_mq) > 0));
+    return {
+        flow_offloading,
+        flow_offloading_hw,
+        cake_checked,
+        cake_present,
+        cake_wash: length(cake_wash_devices) > 0,
+        cake_wash_devices
+    };
+}
+
 function getSettings() {
     const uci = cursor(), config = {}, state = {};
     for (let name, options in defaults) {
@@ -492,7 +520,7 @@ function getSettings() {
     const wan = state.fpe.runtime.capture_interfaces?.options.wan ?? [];
     const present = filter(wan, item => item.present);
     config.fpe.wan_hint = length(present) == 1 ? present[0].name : '';
-    return { config, state, policy: statPolicy() };
+    return { config, state, policy: statPolicy(), readiness: systemReadiness(uci) };
 }
 
 function numberInRange(value, min, max) {

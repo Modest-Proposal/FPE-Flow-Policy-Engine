@@ -3,6 +3,7 @@
 .env
 .env.*
 *.pem
+!fpe/openwrt/feed/fpe-feed.pem
 *.key
 *.apk
 *.tar
@@ -22,14 +23,3 @@ __pycache__/
 *.py[cod]
 build/
 .sdk-work/
-
-# Keep router-derived and legacy working material local
-/analysis/fpe-backend/2026-12-01/*
-!/analysis/fpe-backend/2026-12-01/tc-bpf-r16-multi-interface.md
-!/analysis/fpe-backend/2026-12-01/tc-bpf-shaper-precedence-r15.txt
-/analysis/monitor_export/intervals.json
-/analysis/monitor_export/results.json
-/archive/appflow/recovered/
-/archive/appflow/baseline/root/
-/archive/flowdscp/*
-!/archive/flowdscp/README.md

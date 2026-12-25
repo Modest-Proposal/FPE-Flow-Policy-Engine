@@ -189,9 +189,13 @@ func Summarize(qdiscs []map[string]any, readFilter func(string) []map[string]any
 			parent = p
 		}
 		var mode any
+		wash := false
 		if opts, ok := q["options"].(map[string]any); ok {
 			if m, ok := opts["diffserv"].(string); ok {
 				mode = m
+			}
+			if w, ok := opts["wash"].(bool); ok {
+				wash = w
 			}
 		}
 		ingressFrom := []string{}
@@ -223,6 +227,7 @@ func Summarize(qdiscs []map[string]any, readFilter func(string) []map[string]any
 			"handle":       q["handle"],
 			"parent":       parent,
 			"mode":         mode,
+			"wash":         wash,
 			"ingress_from": ingressFrom,
 			"bytes":        safeInt(q["bytes"]),
 			"packets":      safeInt(q["packets"]),

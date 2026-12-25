@@ -59,4 +59,4 @@ Want 8 priority tins instead of 4? Replace `diffserv4` with `diffserv8` in both 
      - **Advanced option string to pass to the egress queueing disciplines:** `nat dual-srchost diffserv4`
 4. **Link Layer Adaptation tab:**
    - Choose **Ethernet with overhead**, set **Linklayer adaptation mechanism** to `cake`, and enter your per-packet overhead (`44` for fiber/Ethernet/unknown, `34` for VDSL2/PPPoE, or `18` for DOCSIS).
-5. Click **Save & Apply**, then open **Network → Flow Policy Engine → Queues** to verify your CAKE tins (**Bulk**, **Best Effort**, **Video**, **Voice**) are active and counting traffic.
+5. Click **Save & Apply**, then open **Network → Flow Policy Engine → Queues** to verify your CAKE tins are active and counting traffic.
