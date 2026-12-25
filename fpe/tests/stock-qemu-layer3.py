@@ -737,16 +737,20 @@ def main() -> int:
         print("[case 4] Verifying fpe-rpc.uc settings and metrics readback ...", flush=True)
         guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call settings > /tmp/rpc-settings.json")
         guest.run("echo '{}' | /usr/bin/ucode /usr/libexec/fpe-rpc.uc call metrics > /tmp/rpc-metrics.json")
-        _, settings_raw = guest.run("cat /tmp/rpc-settings.json")
-        _, metrics_raw = guest.run("cat /tmp/rpc-metrics.json")
-        try:
-            rpc_settings = json.loads(settings_raw)
-        except json.JSONDecodeError as exc:
-            raise AssertionError(f"case 4 settings invalid JSON ({exc}): {settings_raw!r}") from exc
-        try:
-            rpc_metrics = json.loads(metrics_raw)
-        except json.JSONDecodeError as exc:
-            raise AssertionError(f"case 4 metrics invalid JSON ({exc}): {metrics_raw!r}") from exc
+
+        def read_rpc_json(path: str, label: str) -> dict:
+            _, raw = guest.run(
+                f"printf '\\n__FPE_JSON_START__\\n'; cat {path}; printf '\\n__FPE_JSON_END__\\n'"
+            )
+            m = re.search(r"__FPE_JSON_START__\s*(\{.*\})\s*__FPE_JSON_END__", raw, re.DOTALL)
+            payload = m.group(1) if m else raw
+            try:
+                return json.loads(payload)
+            except json.JSONDecodeError as exc:
+                raise AssertionError(f"{label} invalid JSON ({exc}): {raw!r}") from exc
+
+        rpc_settings = read_rpc_json("/tmp/rpc-settings.json", "case 4 settings")
+        rpc_metrics = read_rpc_json("/tmp/rpc-metrics.json", "case 4 metrics")
 
         s_rt = rpc_settings.get("state", {}).get("fpe", {}).get("runtime", {})
         if s_rt.get("timestamp_supported") is not False:
