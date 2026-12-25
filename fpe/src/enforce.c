@@ -514,8 +514,10 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
     }
     if (event == classification_mirror) {
         /* Explicit rule verdicts always take precedence over mirroring. */
-        if (!e->dscp_mirror || !dscp || dscp > 63 || (same_flow && !(slot->dscp & tc_mirror_flag)))
+        if (!e->dscp_mirror || !dscp || dscp > 63)
             return 0;
+        if (same_flow && !(slot->dscp & tc_mirror_flag))
+            return enforcement_preserved;
         event = classification;
         match = true;
         dscp = (dscp & 63u) | tc_mirror_flag;

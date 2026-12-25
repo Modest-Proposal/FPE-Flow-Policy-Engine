@@ -421,11 +421,21 @@ function firstRanks(rows, count, compare) {
 
 const TIN_KEYS = ['bulk', 'best-effort', 'video', 'voice'];
 function flowTinKey(flow) {
-	if (flow.decision?.action === 'mark' && Number.isInteger(flow.decision.requested_dscp)) {
+	const enf = flow.decision?.enforcement;
+	const active = !enf || ['applied', 'refreshed', 'marked', 'unchanged'].includes(enf);
+	if ((flow.decision?.action === 'mark' || flow.decision?.action === 'mirror') &&
+		active && Number.isInteger(flow.decision.requested_dscp)) {
 		const idx = cake.codeTin('diffserv4', flow.decision.requested_dscp);
 		return TIN_KEYS[idx != null ? idx : 1] || 'best-effort';
 	}
-	for (const key of ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'observed_dscp', 'stored_dscp']) {
+	const dscpKeys = ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'observed_dscp', 'stored_dscp'];
+	for (const key of dscpKeys) {
+		if (Number.isInteger(flow[key]) && flow[key] > 0 && flow[key] <= 63) {
+			const idx = cake.codeTin('diffserv4', flow[key]);
+			return TIN_KEYS[idx != null ? idx : 1] || 'best-effort';
+		}
+	}
+	for (const key of dscpKeys) {
 		if (Number.isInteger(flow[key]) && flow[key] >= 0 && flow[key] <= 63) {
 			const idx = cake.codeTin('diffserv4', flow[key]);
 			return TIN_KEYS[idx != null ? idx : 1] || 'best-effort';

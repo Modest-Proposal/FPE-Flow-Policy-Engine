@@ -266,7 +266,10 @@ const TIN_META = [
 ];
 
 function flowEffectiveDscp(f) {
-    if ((f.decision?.action === 'mark' || f.decision?.action === 'mirror') && Number.isInteger(f.decision.requested_dscp))
+    const enf = f.decision?.enforcement;
+    const decisionActive = !enf || ['applied', 'refreshed', 'marked', 'unchanged'].includes(enf);
+    if ((f.decision?.action === 'mark' || f.decision?.action === 'mirror') &&
+        decisionActive && Number.isInteger(f.decision.requested_dscp))
         return f.decision.requested_dscp;
     const dscpKeys = ['upload_dscp', 'download_dscp', 'forward_dscp', 'reverse_dscp', 'stored_dscp'];
     for (const key of dscpKeys) {
@@ -1056,12 +1059,15 @@ return view.extend({
                 const action = f.decision?.action;
                 const rawEnf = f.decision?.enforcement;
                 const activeMark = (action === 'mark' || action === 'mirror') &&
-                    ['applied', 'refreshed', 'marked'].includes(rawEnf);
+                    ['applied', 'refreshed', 'marked', 'unchanged'].includes(rawEnf);
+                const mirrorPreserved = action === 'mirror' && rawEnf === 'preserved';
                 const decisionText = activeMark
                     ? (action === 'mirror' ? 'Mirroring ' : 'Marking ') + afDSCPName(f.decision.requested_dscp)
-                    : nativeDecision(f.decision);
-                const hideEnf = activeMark ||
-                    (action === 'observe' && (!rawEnf || rawEnf === 'unchanged' || rawEnf === 'observed')) ||
+                    : mirrorPreserved ? 'Existing mark preserved' : nativeDecision(f.decision);
+                const decisionTitle = mirrorPreserved && Number.isInteger(f.decision?.requested_dscp)
+                    ? 'Mirror ' + afDSCPName(f.decision.requested_dscp) + ' skipped — an explicit rule already marks this flow.' : null;
+                const hideEnf = activeMark || mirrorPreserved ||
+                    (action === 'observe' && (!rawEnf || ['unchanged', 'observed', 'applied', 'refreshed'].includes(rawEnf))) ||
                     (action === 'no_match' && (!rawEnf || rawEnf === 'unchanged' || rawEnf === 'unmatched'));
                 const enfText = (!hideEnf && rawEnf) ? (enfLabels[rawEnf] || rawEnf) : '';
                 const preWanUpload = (f.capture_side || data.capture_side) === 'lan' &&
@@ -1078,7 +1084,7 @@ return view.extend({
                             title: 'Non-zero DSCP observed without an FPE Mark, Mirror, or Observe decision. Mirror mode can copy it to the opposite direction, or Strict wash can clear it to CS0.'
                         })] : [])
                     ]),
-                    E('div', {}, [
+                    E('div', decisionTitle ? { title: decisionTitle } : {}, [
                         'FPE: ' + decisionText,
                         ...(enfText ? [
                             rawEnf === 'unavailable'
