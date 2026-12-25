@@ -129,10 +129,10 @@ The signed feed (`setup.sh`) detects your router's architecture automatically vi
 - **Manual local APK install on OpenWrt 25.12:**
   ```sh
   apk update
-  apk add --allow-untrusted --force-non-repository /tmp/fpe-<version>-r1-openwrt-<arch>.apk /tmp/luci-app-fpe-<version>-r1-openwrt-all.apk
+  apk add --allow-untrusted --force-non-repository /tmp/fpe-<version>-openwrt-<arch>.apk /tmp/luci-app-fpe-<version>-openwrt-all.apk
   ```
   Then open **LuCI → Network → Flow Policy Engine** and click **Enable & Start FPE** (or configure `fpe.main`, run `/etc/init.d/fpe check_runtime`, and run `/etc/init.d/fpe enable && /etc/init.d/fpe start`).
-- **Rollback:** Pin the previous version from the signed feed (e.g., `apk add fpe=<old-ver>-r1 luci-app-fpe=<old-ver>-r1`) or install preserved local APKs in one transaction, then run `/etc/init.d/fpe restart`.
+- **Rollback:** Pin the previous version from the signed feed (e.g., `apk add fpe=<old-ver> luci-app-fpe=<old-ver>`) or install preserved local APKs in one transaction, then run `/etc/init.d/fpe restart`.
 - **Safe to try & clean uninstall:** FPE makes zero permanent changes to your firewall, routing tables, or SQM/CAKE configuration; stopping `fpe` immediately detaches all TC BPF hooks. To remove FPE completely (including the signed feed):
   ```sh
   /etc/init.d/fpe stop
@@ -145,7 +145,7 @@ The signed feed (`setup.sh`) detects your router's architecture automatically vi
 - **Repeatable Layer 3 stock OpenWrt 25.12.6 QEMU verification:**
   ```sh
   python3 fpe/tests/stock-qemu-layer3.py \
-    --fpe-apk /path/to/fpe-<version>-r1-openwrt-aarch64_generic.apk \
-    --luci-apk /path/to/luci-app-fpe-<version>-r1-openwrt-all.apk
+    --fpe-apk /path/to/fpe-<version>-openwrt-aarch64_generic.apk \
+    --luci-apk /path/to/luci-app-fpe-<version>-openwrt-all.apk
   ```
   Boots an unmodified stock OpenWrt 25.12.6 `armsr/armv8` initramfs image in QEMU (`hvf`/`kvm`/TCG), verifies stock non-BTF kernel properties, installs the supplied APKs, and executes Cases 1–4 plus 6/6 Packet #1 LAN-upload wire marking checks.

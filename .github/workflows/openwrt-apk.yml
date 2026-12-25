@@ -277,6 +277,7 @@ jobs:
           echo "fpe metadata: name=${FPE_NAME} version=${FPE_VER} arch=${FPE_ARCH}"
           test "${FPE_NAME}" = "fpe"
           test "${FPE_ARCH}" = "${{ matrix.pkg_arch }}"
+          case "${FPE_VER}" in *-r1) echo "Error: public APK version must not carry -r1 suffix (${FPE_VER})" >&2; exit 1 ;; esac
 
           # Confirm zero AppleDouble entries and zero enhanced-only dependencies
           test "$("${APK}" adbdump "${FPE_RAW}" | grep -c '\._' || true)" -eq 0
@@ -306,6 +307,7 @@ jobs:
             echo "luci metadata: name=${LUCI_NAME} version=${LUCI_VER} arch=${LUCI_ARCH}"
             test "${LUCI_NAME}" = "luci-app-fpe"
             test "${LUCI_ARCH}" = "noarch"
+            case "${LUCI_VER}" in *-r1) echo "Error: public APK version must not carry -r1 suffix (${LUCI_VER})" >&2; exit 1 ;; esac
             test "$("${APK}" adbdump "${LUCI_RAW}" | grep -c '\._' || true)" -eq 0
             LUCI_NORM="luci-app-fpe-${LUCI_VER}-openwrt-all.apk"
             cp "${LUCI_RAW}" "${OUT}/${LUCI_NORM}"

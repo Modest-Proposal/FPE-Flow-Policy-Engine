@@ -20,7 +20,7 @@ body:
     id: versions
     attributes:
       label: FPE & Kernel Versions
-      placeholder: "e.g. fpe 0.2.4-r1, luci-app-fpe 0.2.4-r1, kernel 6.12.112"
+      placeholder: "e.g. fpe 0.2.5, luci-app-fpe 0.2.5, kernel 6.12.112"
     validations:
       required: true
   - type: dropdown

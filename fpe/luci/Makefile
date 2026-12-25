@@ -5,7 +5,7 @@ PKG_NAME:=luci-app-fpe
 # Keep PKG_VERSION aligned for public releases; bump PKG_RELEASE independently
 # on UI-only builds without rebuilding fpe.
 PKG_VERSION:=0.2.5
-PKG_RELEASE:=1
+PKG_RELEASE:=
 PKG_LICENSE:=Apache-2.0
 PKG_LICENSE_FILES:=LICENSE
 
@@ -18,7 +18,7 @@ define Package/luci-app-fpe
   TITLE:=LuCI support for Flow Policy Engine
   DEPENDS:=+luci-base +ucode +ucode-mod-fs +ucode-mod-socket +ucode-mod-uci +flock
   # Minimum compatible fpe engine IPC/schema version (only bump on breaking IPC changes).
-  EXTRA_DEPENDS:=fpe (>=0.2.5-r1)
+  EXTRA_DEPENDS:=fpe (>=0.2.5)
   PKGARCH:=all
 endef
 
