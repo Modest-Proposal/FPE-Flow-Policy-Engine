@@ -91,10 +91,26 @@ static bool status_owner(int dir, const char *name, uid_t uid)
 {
     if (uid == geteuid())
         return true;
-    if (dir != AT_FDCWD || strcmp(name, "/var/run/fpe-native/enforcement.json"))
+    if (dir != AT_FDCWD)
         return false;
-    struct passwd *service = getpwnam("fpe");
-    return service && service->pw_uid == uid;
+    const char *env_user = getenv("FPE_SERVICE_USER");
+    if (env_user && *env_user) {
+        struct passwd *service = getpwnam(env_user);
+        if (service && service->pw_uid && service->pw_uid == uid)
+            return true;
+    }
+    const char *slash = strrchr(name, '/');
+    if (name[0] != '/' || !slash || slash == name)
+        return false;
+    char *parent = strndup(name, (size_t)(slash - name));
+    if (!parent)
+        return false;
+    struct stat pstat;
+    bool ok = lstat(parent, &pstat) == 0 && S_ISDIR(pstat.st_mode) &&
+        ((pstat.st_mode & 0777) == 0700 || (pstat.st_mode & 0777) == 0750) &&
+        pstat.st_uid == uid;
+    free(parent);
+    return ok;
 }
 
 static json *read_json(int dir, const char *name, struct stat *revision)
@@ -105,7 +121,7 @@ static json *read_json(int dir, const char *name, struct stat *revision)
         return NULL;
     json *value = NULL;
     if (!fstat(fd, &info) && S_ISREG(info.st_mode) && status_owner(dir, name, info.st_uid) &&
-        !(info.st_mode & 0077) && info.st_nlink == 1 && info.st_size > 0 && info.st_size <= max_json) {
+        !(info.st_mode & 0027) && info.st_nlink == 1 && info.st_size > 0 && info.st_size <= max_json) {
         value = json_object_from_fd(fd);
         if (value && revision)
             *revision = info;
@@ -294,8 +310,8 @@ static const char *const capture_keys[] = {
     "retained", "committed", "rejected", "expired", "ring_packets", "ring_drops", "ring_freezes",
     "pcap_received", "pcap_drops", NULL
 };
-static const char *const writer_keys[] = { "stale", "destroyed", "split_destinations", "destroy_overflows", NULL };
-static const char *const lifecycle_keys[] = { "destroy_overflows", NULL };
+static const char *const writer_keys[] = { "stale", "destroyed", "split_destinations", "destroy_overflows", "verdict_drops", NULL };
+static const char *const lifecycle_keys[] = { "destroy_overflows", "verdict_drops", NULL };
 static const char *const intake_keys[] = { "retained", "committed", "rejected", "expired", NULL };
 static const char *const query_keys[] = { "requests", "pages", "errors", "page_timeouts", "send_failures", NULL };
 static const char *const enforcement_keys[] = {

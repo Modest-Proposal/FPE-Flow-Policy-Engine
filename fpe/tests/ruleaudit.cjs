@@ -98,4 +98,45 @@ assert.equal(flowrules.earlyStatus(cidrEarly, 4), 'shadowed');
 assert.equal(flowrules.earlyStatus(cidrEarly, 5), null);
 assert.equal(flowrules.earlyStatus([cidrEarly[3], cidrEarly[4]], 0), 'eligible');
 assert.equal(flowrules.earlyStatus([cidrEarly[3], cidrEarly[4]], 1), 'shadowed');
-console.log('Rule-pair analysis, earlyStatus cues, CIDR checks and tag policy round-trip checks passed.');
+
+// Batch C (#333): glob / dns_glob UNKNOWN parity (policy.c:290-363) and label-by-label matching.
+for (const op of ['glob', 'dns_glob']) {
+    const rulePos = make('Glob pos', 10, [{path:'/host',op,value:'*.example.com'}], 26);
+    const ruleNeg = make('Glob neg', 10, [{path:'/host',op,value:'*.example.com',negate:true}], 26);
+    for (const badVal of [null, 123, {}, 'a'.repeat(8193), 'é'.repeat(4097)]) {
+        assert.equal(flowrules.test(rulePos, {host: badVal}), null, `${op} pos on ${typeof badVal}`);
+        assert.equal(flowrules.test(ruleNeg, {host: badVal}), null, `${op} neg on ${typeof badVal}`);
+    }
+}
+const dnsRule = make('DNS glob', 10, [{path:'/host',op:'dns_glob',value:'*.example.com'}], 26);
+const dnsNegRule = make('DNS glob neg', 10, [{path:'/host',op:'dns_glob',value:'*.example.com',join:'not'}], 26);
+assert.equal(flowrules.test(dnsRule, {host:''}), null);
+assert.equal(flowrules.test(dnsNegRule, {host:''}), null);
+for (const okHost of ['a.example.com', 'A.EXAMPLE.COM', 'a.example.com.'])
+    assert.equal(flowrules.test(dnsRule, {host:okHost}), true, `expected dns_glob match: ${okHost}`);
+for (const noHost of ['.example.com', 'a..example.com', 'example.com', 'a.b.example.com', 'a.example.com..'])
+    assert.equal(flowrules.test(dnsRule, {host:noHost}), false, `expected dns_glob reject: ${noHost}`);
+assert.equal(flowrules.test(make('Glob empty star', 10, [{path:'/host',op:'glob',value:'*'}], 26), {host:''}), true);
+assert.equal(flowrules.test(make('Glob empty foo', 10, [{path:'/host',op:'glob',value:'foo'}], 26), {host:''}), false);
+
+// Batch C (#333): IPv6 dotted-quad validation and RFC 5952 canonicalization in earlyStatus().
+for (const badV6 of ['192.0.2.1::/128', 'fe80:192.0.2.1::1/128', '1:2:3:4:5:6::192.0.2.1/128'])
+    assert.equal(flowrules.parseCidr(badV6), null, `expected invalid IPv6 CIDR: ${badV6}`);
+for (const okV6 of ['::ffff:192.0.2.1/128', '0:0:0:0:0:ffff:192.0.2.1/128'])
+    assert.ok(flowrules.parseCidr(okV6), `expected valid IPv6 CIDR: ${okV6}`);
+for (const nonCanon of ['2001:0db8::1', '2001:DB8::1', '2001:db8:0:0::1', '::0:1', '2001:db8:0:0:1::1', '::ffff:c000:0201']) {
+    const r = make('V6 eq', 10, [{path:'/local_ip',op:'eq',value:nonCanon},{path:'/ip_protocol',op:'eq',value:17}], 26);
+    assert.equal(flowrules.earlyStatus([r], 0), null, `expected non-canonical IPv6 eq rejected: ${nonCanon}`);
+}
+for (const canon of ['2001:db8::1', '2001:db8:0:1:1:1:1:1', '2001:db8::1:0:0:1', '::ffff:192.0.2.1']) {
+    const r = make('V6 eq', 10, [{path:'/local_ip',op:'eq',value:canon},{path:'/ip_protocol',op:'eq',value:17}], 26);
+    assert.equal(flowrules.earlyStatus([r], 0), 'eligible', `expected canonical IPv6 eq eligible: ${canon}`);
+}
+const shadowV6 = [
+    make('Canonical eq', 10, [{path:'/local_ip',op:'eq',value:'2001:db8::1'},{path:'/ip_protocol',op:'eq',value:17}], 26),
+    make('Non-canon /128', 20, [{path:'/local_ip',op:'cidr',value:'2001:0db8::1/128'},{path:'/ip_protocol',op:'eq',value:17}], 32)
+];
+assert.equal(flowrules.earlyStatus(shadowV6, 0), 'eligible');
+assert.equal(flowrules.earlyStatus(shadowV6, 1), 'shadowed');
+
+console.log('Rule-pair analysis, earlyStatus cues, CIDR checks, glob/dns_glob parity, IPv6 RFC 5952 and tag policy round-trip checks passed.');

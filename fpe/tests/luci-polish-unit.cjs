@@ -217,15 +217,20 @@ async function main() {
 	assert(queuesSrc.includes('data-queue-mode') && queuesSrc.includes('fpe-queue-toggle'),
 		'queues.js must expose explicit mode toggle and Extra details toggle');
 
-	// 11. settings.js exposes Hardware Performance Profile presets and keeps DPI runtime / limits visible in Basic mode
+	// 11. settings.js exposes policy-neutral atomic Hardware Performance Profile presets & standalone read-only support
 	assert(settingsSrc.includes('Compact Router') && settingsSrc.includes('Performance Router') && settingsSrc.includes('Multi-Gig Appliance'),
 		'settings.js must define the 3 hardware performance profiles');
+	assert(settingsSrc.includes("'hardware-preset'"), 'settings.js must apply presets via single atomic hardware-preset RPC');
+	assert(settingsSrc.includes('Review hardware changes:'), 'settings.js must stage preset diff preview before applying');
+	assert(settingsSrc.includes('Standalone Linux mode (read-only engine settings)'), 'settings.js must label standalone mode read-only');
 	assert(!settingsSrc.includes("runtimeSection.classList.add('fpe-advanced-only')"),
 		'settings.js must not hide FPE DPI runtime behind Basic/Advanced mode');
 	assert(!settingsSrc.includes("nativeInspection.classList.add('fpe-advanced-only')"),
 		'settings.js must not hide Native libnDPI inspection behind Basic/Advanced mode');
+	assert(!settingsSrc.includes('up to 500 Mbps') && !settingsSrc.includes('2.5–10 Gbps'),
+		'settings.js preset tiles must not imply unverified throughput guarantees');
 
-	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page, queues auto-poll/toggles, starter policy gaming port guard, settings presets/visibility).');
+	console.log('LuCI #284 & review polish unit checks passed (deviceChoices, Recent disabled fallback, full-dataset tin filtering/counts, column grouping, unified cache-buster, templates, feed page, queues auto-poll/toggles, starter policy gaming port guard, settings presets/visibility/standalone).');
 }
 
 main().catch(err => {

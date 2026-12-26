@@ -43,10 +43,9 @@ static volatile sig_atomic_t stopping;
 static volatile sig_atomic_t status_requested;
 
 struct counters {
-    unsigned long messages, classifications, skipped, matches;
-    unsigned long ct_ipv4, ct_ipv6, ct_reply, ct_reversed, ct_snat, ct_dnat;
+    unsigned long classifications;
     unsigned long ct_miss, ct_error;
-    unsigned long inherited, installed, refreshed, withdrawn, unchanged, enforce_errors, capacity_skips;
+    unsigned long inherited, installed, enforce_errors, capacity_skips;
 };
 
 static void stop(int signal_number)
@@ -291,16 +290,9 @@ static int find_connection(struct conntrack *tracker, const struct flow_tuple *t
     if (!tracker)
         return 0;
     int found = conntrack_find(tracker, tuple, connection);
-    if (found == 1) {
-        counts->ct_ipv4 += tuple->family == AF_INET;
-        counts->ct_ipv6 += tuple->family == AF_INET6;
-        counts->ct_reply += connection->reply;
-        counts->ct_reversed += connection->reversed;
-        counts->ct_snat += connection->source_nat;
-        counts->ct_dnat += connection->destination_nat;
-    } else if (found == 0) {
+    if (found == 0) {
         ++counts->ct_miss;
-    } else if (counts->ct_error++ == 0) {
+    } else if (found < 0 && counts->ct_error++ == 0) {
         perror("Conntrack query");
     }
     return found;
@@ -308,12 +300,14 @@ static int find_connection(struct conntrack *tracker, const struct flow_tuple *t
 
 static const char *submit_verdict(struct enforcer *enforcer, const struct conntrack_result *connection,
                                   enum enforcement_event event, const struct rule *rule,
-                                  uint8_t mirror_dscp, struct counters *counts, int *outcome)
+                                  uint8_t mirror_dscp, bool mirror_from_reply,
+                                  struct counters *counts, int *outcome)
 {
+    const bool is_mirror = event == classification_mirror || event == classification_mirror_fallback;
     struct policy_verdict verdict = policy_verdict_for(rule);
-    if (event == classification_mirror) {
+    if (is_mirror) {
         verdict.mark = true;
-        verdict.dscp = mirror_dscp;
+        verdict.dscp = (mirror_dscp & 63u) | (mirror_from_reply ? tc_mirror_reply_flag : 0);
         verdict.preserve = ~UINT64_C(1);
         verdict.retain = false;
     } else if (rule && rule->observe && event == classification)
@@ -333,20 +327,15 @@ static const char *submit_verdict(struct enforcer *enforcer, const struct conntr
             fputs("FPE mark cache at capacity\n", stderr);
         return "capacity";
     case 2:
-        ++counts->refreshed;
         return "refreshed";
     case 1:
-        if (!rule && event != classification_mirror) {
-            ++counts->withdrawn;
+        if (!rule && !is_mirror)
             break;
-        }
         ++counts->installed;
         return "installed";
     case 0:
-        if (rule || event == classification_mirror) {
-            ++counts->unchanged;
+        if (rule || is_mirror)
             return "unchanged";
-        }
         break;
     default:
         if (++counts->enforce_errors == 1)
@@ -473,6 +462,11 @@ static bool write_status_file(struct reader *reader, struct enforcer *enforcer,
     int fd = mkstemp(path);
     if (fd < 0)
         return false;
+    if (fchmod(fd, 0640) != 0) {
+        close(fd);
+        unlink(path);
+        return false;
+    }
     struct mark_cache_stats stats = enforcer_stats(enforcer);
     int written = dprintf(fd, "{\"updated\":%lld,\"pid\":%ld,\"pid_start_ticks\":%llu,"
         "\"status_protocol\":2,\"detailed_trigger\":\"sigusr1\",\"detailed\":%s,"
@@ -654,7 +648,6 @@ static struct json_object *applied_runtime(const struct live_capture *live, cons
 static enum native_dpi_admission live_admit(void *context, const struct flow_tuple *tuple,
     uint64_t captured_usec, const struct native_dpi_pending *pending, struct native_dpi_binding *binding)
 {
-    (void)captured_usec;
     struct live_capture *live = context;
     struct conntrack_result connection;
     int found = find_connection(live->tracker, tuple, &connection, live->counts);
@@ -662,16 +655,25 @@ static enum native_dpi_admission live_admit(void *context, const struct flow_tup
         return dpi_reject;
     if (!found || !connection.confirmed)
         return binding->bound ? dpi_reject : dpi_wait;
-
-    if (live->standard_conntrack) {
-        if (!native_policy_matches_wire(tuple, &connection, live->wan) ||
-            (binding->bound && !conntrack_identity_matches(&binding->identity, &connection)))
-            return dpi_reject;
-        live->decision_connection = connection;
-        if (binding->bound)
-            return dpi_bind;
-    } else if (!connection.started_ns || (pending && !native_dpi_birth_matches(&connection, pending))) {
+    if ((connection.source_nat && connection.destination_nat) ||
+        !native_policy_matches_wire(tuple, &connection, live->wan))
         return dpi_reject;
+    if (binding->bound) {
+        if (!conntrack_identity_matches(&binding->identity, &connection))
+            return dpi_reject;
+        if (live->standard_conntrack)
+            live->decision_connection = connection;
+        return dpi_bind;
+    }
+    if (live->standard_conntrack) {
+        live->decision_connection = connection;
+    } else {
+        if (!connection.started_ns)
+            return dpi_reject;
+        if (!pending && connection.started_ns / 1000 >= captured_usec)
+            return dpi_wait;
+        if (pending && !native_dpi_birth_matches(&connection, pending))
+            return dpi_reject;
     }
     *binding = (struct native_dpi_binding) {
         .identity = conntrack_identity_of(&connection), .first_is_reply = connection.reply != connection.reversed,
@@ -679,7 +681,7 @@ static enum native_dpi_admission live_admit(void *context, const struct flow_tup
         .policy_tuple = native_policy_tuple(tuple, &connection, live->wan),
     };
     if (!live->standard_conntrack && live->policy->legacy_retention)
-        submit_verdict(live->enforcer, &connection, new_flow, NULL, 0, live->counts, NULL);
+        submit_verdict(live->enforcer, &connection, new_flow, NULL, 0, false, live->counts, NULL);
     return dpi_bind;
 }
 
@@ -706,8 +708,8 @@ static int live_event(void *context, const struct native_dpi_event *event)
             return 1;
         }
         int outcome = 0;
-        submit_verdict(live->enforcer, &connection, classification_mirror, NULL, event->mirror_dscp,
-                       live->counts, &outcome);
+        submit_verdict(live->enforcer, &connection, classification_mirror, NULL,
+                       event->mirror_dscp, event->mirror_from_reply, live->counts, &outcome);
         struct native_flow_decision *decision = event->decision;
         if (decision) {
             *decision = (struct native_flow_decision) {
@@ -765,11 +767,14 @@ static int live_event(void *context, const struct native_dpi_event *event)
                                   event->identity_state, native_retire_none,
                                   event->observed_dscp, ev_kind, rule_name, final_dscp, true, submission);
     }
-    const enum enforcement_event verdict = mirror_fallback ? classification_mirror :
-        (event->kind == dpi_unknown && !rule ? classification_unresolved : classification);
+    const bool unknown = event->kind == dpi_unknown && !rule;
+    const enum enforcement_event verdict = mirror_fallback
+        ? (unknown ? classification_mirror : classification_mirror_fallback)
+        : (unknown ? classification_unresolved : classification);
     int outcome = 0;
     submit_verdict(live->enforcer, &connection, verdict, rule,
-                   mirror_fallback ? event->mirror_dscp : 0, live->counts, &outcome);
+                   mirror_fallback ? event->mirror_dscp : 0,
+                   mirror_fallback && event->mirror_from_reply, live->counts, &outcome);
     if (!(event->kind == dpi_unknown && !rule))
         event->binding->last_verdict = rule ? (unsigned)(rule - live->policy->rules) + 2 : 1;
     if (decision) {
@@ -802,11 +807,12 @@ static void remove_native_status(const struct reader *reader)
 
 #ifdef FPE_NATIVE_PARALLEL
 static int apply_parallel(void *context, const struct conntrack_result *connection,
-                          enum enforcement_event event, const struct rule *rule, uint8_t mirror_dscp)
+                          enum enforcement_event event, const struct rule *rule,
+                          uint8_t mirror_dscp, bool mirror_from_reply)
 {
     struct live_capture *live = context;
     int outcome = 0;
-    submit_verdict(live->enforcer, connection, event, rule, mirror_dscp, live->counts, &outcome);
+    submit_verdict(live->enforcer, connection, event, rule, mirror_dscp, mirror_from_reply, live->counts, &outcome);
     return outcome;
 }
 
@@ -1314,6 +1320,17 @@ int main(int argc, char **argv)
         )
             return usage(argv[0], EXIT_FAILURE);
         int status = policy_load(&policy, check_path);
+        if (!status && !policy.extended) {
+            fputs("FPE requires a version 2 policy.\n", stderr);
+            status = -1;
+        }
+        if (!status) {
+            const char *unsupported = native_policy_check_paths(&policy, NULL, NULL);
+            if (unsupported) {
+                fprintf(stderr, "Native capture does not supply policy selector %s\n", unsupported);
+                status = -1;
+            }
+        }
         if (!status)
             printf("Valid policy (%d rules)\n", policy.rule_count);
         policy_close(&policy);
@@ -1520,8 +1537,6 @@ int main(int argc, char **argv)
                 recent_fallback = "low_memory_oom";
             }
         }
-        if (native_check_status(getenv("FPE_STATUS_FILE")))
-            goto done;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     tracker = conntrack_open((uint16_t)zone);

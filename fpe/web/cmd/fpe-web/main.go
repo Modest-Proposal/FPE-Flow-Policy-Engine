@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -22,7 +23,7 @@ import (
 	"fpe-web/internal/server"
 )
 
-var version = "0.2.2"
+var version = "0.2.5"
 
 func defaultResourcesDir() string {
 	candidates := []string{
@@ -44,6 +45,20 @@ func defaultResourcesDir() string {
 	return "/usr/share/fpe/web/resources"
 }
 
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		TLSConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+}
+
 func main() {
 	listenAddr := flag.String("listen", "127.0.0.1:8080", "Address to listen on (non-loopback requires auth)")
 	flowSocket := flag.String("flow-socket", "/run/fpe-native/flows.sock", "Path to fped AF_UNIX SOCK_SEQPACKET flow query socket")
@@ -52,7 +67,7 @@ func main() {
 	layoutDir := flag.String("layout-dir", "/etc/fpe/web-defaults", "Directory for saved UI layout defaults")
 	resourcesDir := flag.String("resources-dir", defaultResourcesDir(), "Directory containing shared FPE JS/CSS resources")
 	fpedBin := flag.String("fped-bin", "/usr/sbin/fped", "Path to fped binary used for --check-policy validation (empty to disable)")
-	reloadCmd := flag.String("reload-cmd", "", "Optional shell command run after saving policy.json (e.g. 'systemctl reload fped')")
+	reloadCmd := flag.String("reload-cmd", "", "Optional shell command run after saving policy.json (e.g. 'systemctl restart fped.service')")
 	lanIface := flag.String("lan-iface", "", "Optional LAN interface name for prefix orientation (auto-detects private interfaces if empty)")
 	authFile := flag.String("auth-file", "", "Optional credentials file (username=/password=/token= or user:pass)")
 	allowUnauthRemote := flag.Bool("allow-unauthenticated-remote", false, "Allow binding non-loopback without auth (only behind a trusted authenticating reverse proxy)")
@@ -97,6 +112,11 @@ func main() {
 		}
 	}
 
+	metricsReader := metrics.Reader{
+		StatusPath: *statusFile,
+		Fallback:   "/var/run/fpe-native/enforcement.json",
+	}
+
 	handler := server.NewHandler(server.Config{
 		Version:      version,
 		ResourcesDir: *resourcesDir,
@@ -107,23 +127,30 @@ func main() {
 			Path:       *policyFile,
 			FpedBinary: fpedPath,
 			ReloadCmd:  *reloadCmd,
+			StatusProbe: func() (bool, string) {
+				res := metricsReader.ReadStatus()
+				ok, _ := res["available"].(bool)
+				if !ok {
+					return false, ""
+				}
+				status, _ := res["status"].(map[string]any)
+				if status == nil {
+					return true, ""
+				}
+				pid, ok1 := status["pid"].(float64)
+				ticks, ok2 := status["pid_start_ticks"].(float64)
+				if ok1 && ok2 && pid > 0 && ticks > 0 {
+					return true, fmt.Sprintf("%.0f:%.0f", pid, ticks)
+				}
+				return true, ""
+			},
 		},
-		Metrics: metrics.Reader{
-			StatusPath: *statusFile,
-			Fallback:   "/var/run/fpe-native/enforcement.json",
-		},
-		Queues: queues.Reader{},
-		Layout: layout.Store{Dir: *layoutDir},
+		Metrics: metricsReader,
+		Queues:  queues.Reader{},
+		Layout:  layout.Store{Dir: *layoutDir},
 	})
 
-	srv := &http.Server{
-		Addr:              *listenAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	srv := newHTTPServer(*listenAddr, handler)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

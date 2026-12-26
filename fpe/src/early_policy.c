@@ -144,7 +144,8 @@ static int candidate(const struct policy *policy, int index, const unsigned char
     struct json_object *tests = json_object_object_get(rule, "when");
     const char *match = json_object_get_string(json_object_object_get(rule, "match"));
     if ((match && strcmp(match, "all")) ||
-        (policy->rules[index].observe && !policy->strict_wash) || !json_object_is_type(tests, json_type_array))
+        (policy->rules[index].observe && !policy->strict_wash && !policy->dscp_mirror) ||
+        !json_object_is_type(tests, json_type_array))
         return 0;
     int64_t lmin = 1, lmax = 65535, pmin = 1, pmax = 65535;
     bool has_lport = false, has_pport = false;

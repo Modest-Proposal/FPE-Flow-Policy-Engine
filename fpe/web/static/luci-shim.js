@@ -159,6 +159,7 @@
   const poll = {
     add(fn, intervalSec) {
       if (typeof fn !== 'function') return;
+      poll.remove(fn);
       const ms = Math.max(500, (Number(intervalSec) || 5) * 1000);
       let inflight = false;
       const id = setInterval(async () => {

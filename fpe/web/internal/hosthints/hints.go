@@ -181,14 +181,11 @@ func LookupVendors(macs []string, ouiPaths ...string) map[string]any {
 		}
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
-			line := sc.Text()
-			tab := strings.IndexByte(line, '\t')
-			if tab != 6 && tab != 7 && tab != 9 {
+			prefix, val, ok := parseOUILine(sc.Text())
+			if !ok {
 				continue
 			}
-			prefix := strings.ToLower(line[:tab])
 			if wanted[prefix] {
-				val := strings.TrimSpace(line[tab+1:])
 				if len(val) > 160 {
 					val = val[:160]
 				}
@@ -199,6 +196,40 @@ func LookupVendors(macs []string, ouiPaths ...string) map[string]any {
 		break
 	}
 	return map[string]any{"prefixes": matches}
+}
+
+func parseOUILine(line string) (string, string, bool) {
+	if tab := strings.IndexByte(line, '\t'); tab == 6 || tab == 7 || tab == 9 {
+		prefix := strings.ToLower(line[:tab])
+		if isHexString(prefix) {
+			return prefix, strings.TrimSpace(line[tab+1:]), true
+		}
+	}
+	trimmed := strings.TrimSpace(line)
+	for _, marker := range []string{"(hex)", "(base 16)"} {
+		idx := strings.Index(trimmed, marker)
+		if idx <= 0 {
+			continue
+		}
+		rawPrefix := strings.TrimSpace(trimmed[:idx])
+		rawPrefix = strings.ReplaceAll(rawPrefix, "-", "")
+		rawPrefix = strings.ReplaceAll(rawPrefix, ":", "")
+		prefix := strings.ToLower(rawPrefix)
+		if (len(prefix) == 6 || len(prefix) == 7 || len(prefix) == 9) && isHexString(prefix) {
+			return prefix, strings.TrimSpace(trimmed[idx+len(marker):]), true
+		}
+	}
+	return "", "", false
+}
+
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 func contains(list []string, item string) bool {

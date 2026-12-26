@@ -11,6 +11,7 @@ import tempfile
 import time
 
 build = Path(sys.argv[1]).resolve()
+policy = Path(__file__).resolve().parent / "fixtures/runtime-policy.json"
 assert os.readlink("/proc/self/ns/net") != os.readlink("/proc/1/ns/net")
 account = pwd.getpwnam("nobody")
 subprocess.run(["ip", "link", "add", "lan", "type", "veth", "peer", "name", "wan"], check=True)
@@ -37,7 +38,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as parent:
         query = runtime / "flows.sock"
         evidence = runtime / "evidence"
         command = [build / "fped", "--native-capture", "lan", "--native-capture-side", "lan",
-                   "--policy", "experimental/libndpi-offline/runtime-policy.json", "--conntrack-zone", "0",
+                   "--policy", str(policy), "--conntrack-zone", "0",
                    "--wan-interface", "wan", "--tc-bpf-object", build / "fpe-mark.bpf.o",
                    "--tc-upload-interface", "lan", "--tc-wan-interface", "wan",
                    "--native-conntrack-mode", "standard", "--native-flow-socket", query,

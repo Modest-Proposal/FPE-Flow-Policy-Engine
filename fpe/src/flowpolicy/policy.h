@@ -31,7 +31,6 @@ int policy_compiled_preceding_false_lazy(const struct policy_plan *plan, unsigne
                                          policy_read_value *read_field,
                                          policy_read_value *read_pointer,
                                          void *context);
-Json *policy_inspect(Json *rules, size_t index, Json *flow);
 Json *policy_evaluate(Json *rules, Json *flow);
 /* Replay-only: the daemon continues to load v2 through policy_load(). */
 Json *policy_load_ordered_preview(const char *s, size_t n);

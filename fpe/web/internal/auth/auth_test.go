@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +50,25 @@ func TestLoadAuthFile(t *testing.T) {
 	}
 	if cfg.Username != "admin" || cfg.Password != "testpass" {
 		t.Fatalf("unexpected creds: %+v", cfg)
+	}
+
+	for _, tc := range []struct {
+		line, user, pass string
+	}{
+		{"admin:base64pass==\n", "admin", "base64pass=="},
+		{"alice:a=b=c\n", "alice", "a=b=c"},
+	} {
+		p := filepath.Join(dir, "colon.conf")
+		if err := os.WriteFile(p, []byte(tc.line), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadAuthFile(p)
+		if err != nil {
+			t.Fatalf("LoadAuthFile(%q) failed: %v", tc.line, err)
+		}
+		if got.Username != tc.user || got.Password != tc.pass {
+			t.Fatalf("LoadAuthFile(%q) = %+v, want %q:%q", tc.line, got, tc.user, tc.pass)
+		}
 	}
 }
 
@@ -101,5 +121,29 @@ func TestMiddlewareAuthAndCSRF(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for same-origin RPC, got %d", rec.Code)
+	}
+
+	// TLS requests must reject http:// Origin and accept https:// Origin.
+	req = httptest.NewRequest(http.MethodPost, "/api/rpc", nil)
+	req.TLS = &tls.ConnectionState{}
+	req.Host = "127.0.0.1:8443"
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("X-FPE-RPC", "1")
+	req.Header.Set("Origin", scheme+"127.0.0.1:8443")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for http origin on TLS RPC, got %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/rpc", nil)
+	req.TLS = &tls.ConnectionState{}
+	req.Host = "127.0.0.1:8443"
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("X-FPE-RPC", "1")
+	req.Header.Set("Origin", "https://127.0.0.1:8443")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for https origin on TLS RPC, got %d", rec.Code)
 	}
 }

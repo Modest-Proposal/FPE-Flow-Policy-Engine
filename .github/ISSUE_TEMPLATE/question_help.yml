@@ -1,0 +1,16 @@
+name: Question, Setup Help & Policy Sharing
+description: Ask setup questions, share custom CAKE/FPE rulesets, or discuss hardware compatibility
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: How can we help?
+      description: "Share your question, setup goal, or custom policy. Remember to redact private IPs, credentials, and hostnames before posting."
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (optional)
+      placeholder: "e.g. OpenWrt 25.12.6 / Debian 12, router model, CAKE diffserv mode"

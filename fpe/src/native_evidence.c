@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -584,6 +585,12 @@ static void start_session(struct evidence_impl *ev, struct json_object *req)
     }
 
     struct json_object *hdr = json_object_new_object();
+    if (!hdr) {
+        close(fd);
+        unlinkat(ev->dirfd, "events.jsonl.next", 0);
+        free(ring);
+        return;
+    }
     json_object_object_add(hdr, "type", json_object_new_string("capture"));
     json_object_object_add(hdr, "version", json_object_new_int(2));
     json_object_object_add(hdr, "source", json_object_new_string("native"));
@@ -655,6 +662,7 @@ static void start_session(struct evidence_impl *ev, struct json_object *req)
         close(ev->log_fd);
         ev->log_fd = -1;
         ev->session_open = false;
+        unlinkat(ev->dirfd, "events.jsonl", 0);
         return;
     }
     atomic_store_explicit(&ev->pub.active_gen, gen, memory_order_release);
@@ -1327,8 +1335,13 @@ static void *evidence_thread_main(void *arg)
         /* Sleep indefinitely when idle (zero wakeups, zero CPU, zero ring allocated). */
         int timeout = ev->session_open ? 1000 : -1;
         int ready = poll(pfds, 3, timeout);
-        if (ready < 0 && errno == EINTR)
-            continue;
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            if (ev->session_open)
+                finish_session(ev, "io-error", 0);
+            break;
+        }
         if (pfds[0].revents & POLLIN) {
             drain_eventfd(ev->shutdown_fd);
             if (ev->session_open)
@@ -1698,7 +1711,18 @@ int native_evidence_start(struct native_evidence *evidence)
         return 0;
     struct evidence_impl *ev = (struct evidence_impl *)evidence;
     mark_stale_recording_interrupted(ev->dirfd);
+    sigset_t thread_signals, saved_mask;
+    sigemptyset(&thread_signals);
+    sigaddset(&thread_signals, SIGINT);
+    sigaddset(&thread_signals, SIGTERM);
+    sigaddset(&thread_signals, SIGUSR1);
+    int mask_rc = pthread_sigmask(SIG_BLOCK, &thread_signals, &saved_mask);
+    if (mask_rc) {
+        errno = mask_rc;
+        return -1;
+    }
     int rc = pthread_create(&ev->thread, NULL, evidence_thread_main, ev);
+    pthread_sigmask(SIG_SETMASK, &saved_mask, NULL);
     if (rc) {
         errno = rc;
         return -1;

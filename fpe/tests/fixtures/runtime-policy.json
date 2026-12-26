@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "rules": [
+    {"name":"HTTP download refinement","priority":10,"match":"all","dscp":0,
+     "preserve":[46],"retain":true,"retain_seconds":17,"when":[
+       {"path":"/app_name","op":"eq","value":"HTTP"},
+       {"group":[{"path":"/category","op":"eq","value":"Download"},
+                 {"path":"/ip_protocol","op":"eq","value":6}]}]},
+    {"name":"HTTP initial","priority":20,"match":"all","dscp":26,"retain":false,"when":[
+       {"path":"/app","op":"eq","value":"HTTP"}]},
+    {"name":"NetFlix","priority":30,"match":"all","dscp":26,"when":[
+       {"path":"/app_name","op":"eq","value":"NetFlix"}]},
+    {"name":"DNS observe","priority":35,"match":"all","dscp":null,"when":[
+       {"path":"/app_name","op":"eq","value":"DNS"}]},
+    {"name":"Download default","priority":40,"match":"all","dscp":8,"when":[
+       {"path":"/category","op":"eq","value":"Download"}]},
+    {"name":"Synthetic unknown CS0","priority":50,"match":"all","dscp":0,"when":[
+       {"path":"/local_ip","op":"eq","value":"192.0.2.123"},
+       {"path":"/local_port","op":"eq","value":60213}]}
+  ]
+}

@@ -18,6 +18,7 @@ type Reader struct {
 	StatusPath string
 	Fallback   string
 	ProcRoot   string
+	signalFn   func(int, syscall.Signal) error
 }
 
 func (r Reader) procRoot() string {
@@ -92,7 +93,7 @@ func (r Reader) procStartTicks(pid int64) (int64, bool) {
 	s := string(raw)
 	lparen := strings.IndexByte(s, '(')
 	rparen := strings.LastIndexByte(s, ')')
-	if lparen < 0 || rparen <= lparen || s[lparen+1:rparen] != "fped" {
+	if lparen < 0 || rparen <= lparen || rparen+2 > len(s) || s[lparen+1:rparen] != "fped" {
 		return 0, false
 	}
 	fields := strings.Fields(strings.TrimSpace(s[rparen+2:]))
@@ -182,7 +183,16 @@ func (r Reader) ReadMetrics() map[string]any {
 
 	pid, _ := intField(status, "pid")
 	beforeInfo, _ := os.Stat(path)
-	if err := syscall.Kill(int(pid), syscall.SIGUSR1); err == nil {
+	killFn := r.signalFn
+	if killFn == nil {
+		killFn = syscall.Kill
+	}
+	err := killFn(int(pid), syscall.SIGUSR1)
+	if err == syscall.EPERM {
+		// In privilege-separated deployments fpe-web cannot signal fped, so return the live verified status.
+		return map[string]any{"available": true, "status": status}
+	}
+	if err == nil {
 		for attempt := 0; attempt < 16; attempt++ {
 			time.Sleep(25 * time.Millisecond)
 			next := r.parseFile(path)

@@ -2,9 +2,9 @@
 package queues
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -55,16 +55,24 @@ func runTCJSON(tcBin string, args []string, limit int) []map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), tcTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tcBin, args...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
 		return nil
 	}
-	if out.Len() == 0 || out.Len() > limit {
+	if err := cmd.Start(); err != nil {
+		return nil
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, int64(limit)+1))
+	if len(data) > limit {
+		_ = stdout.Close()
+		cancel()
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil || waitErr != nil || len(data) == 0 || len(data) > limit {
 		return nil
 	}
 	var parsed []map[string]any
-	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+	if err := json.Unmarshal(data, &parsed); err != nil {
 		return nil
 	}
 	return parsed

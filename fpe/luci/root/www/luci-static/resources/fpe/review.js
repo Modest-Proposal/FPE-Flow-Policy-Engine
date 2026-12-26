@@ -118,8 +118,7 @@ function create(onSample, describe) {
 			openRows=new Set([...openRows].filter(k=>keys.has(k)));
 			offset=page.offset;
 			previous.disabled=offset===0; next.disabled=!page.truncated;
-			sourceStatus='Retained flows '+(page.flows.length?offset+1:0)+'–'+(offset+page.flows.length)+' of '+page.total+
-				(rows.length!==page.flows.length?' · '+(page.flows.length-rows.length)+' rows skipped for numeric precision':'');
+			sourceStatus='Retained flows '+(page.flows.length?offset+1:0)+'–'+(offset+page.flows.length)+' of '+page.total;
 			render();
 			if(current.autoPick) {
 				const match=cache.find(e=>e.result.state===1);

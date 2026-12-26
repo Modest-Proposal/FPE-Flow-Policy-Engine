@@ -2,11 +2,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"fpe-web/internal/auth"
@@ -19,7 +23,7 @@ import (
 	"fpe-web/static"
 )
 
-const maxRPCBodyBytes = 128 * 1024
+const maxRPCBodyBytes = 512 * 1024
 
 // Config wires all backend components for the standalone FPE web server.
 type Config struct {
@@ -50,8 +54,7 @@ func NewHandler(cfg Config) http.Handler {
 
 	// Shared unmodified LuCI JS/CSS resources (/luci-static/resources/...)
 	if cfg.ResourcesDir != "" {
-		resFS := http.FileServer(http.Dir(cfg.ResourcesDir))
-		mux.Handle("/luci-static/resources/", http.StripPrefix("/luci-static/resources/", resFS))
+		mux.Handle("/luci-static/resources/", http.StripPrefix("/luci-static/resources/", safeResourcesHandler(cfg.ResourcesDir)))
 	}
 
 	// JSON RPC bridge
@@ -78,7 +81,56 @@ func NewHandler(cfg Config) http.Handler {
 		}
 	})
 
-	return auth.Middleware(cfg.Auth, securityHeaders(mux))
+	return securityHeaders(auth.Middleware(cfg.Auth, mux))
+}
+
+func safeResourcesHandler(root string) http.Handler {
+	rootAbs, absErr := filepath.Abs(root)
+	rootReal, realErr := filepath.EvalSymlinks(rootAbs)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if absErr != nil || realErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if clean == "" || clean == "." {
+			http.NotFound(w, r)
+			return
+		}
+		candidate := filepath.Join(rootAbs, filepath.FromSlash(clean))
+		rel, err := filepath.Rel(rootAbs, candidate)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+		realPath, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		relReal, err := filepath.Rel(rootReal, realPath)
+		if err != nil || relReal == "." || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := os.Open(realPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -86,6 +138,8 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		// luci-shim.js dynamically loads LuCI view/module files via new Function(), which requires 'unsafe-eval'.
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -109,11 +163,11 @@ func handleRPC(w http.ResponseWriter, r *http.Request, cfg Config) {
 	if req.Params == nil {
 		req.Params = map[string]any{}
 	}
-	res := dispatchRPC(req, cfg)
+	res := dispatchRPC(r.Context(), req, cfg)
 	writeJSON(w, http.StatusOK, res)
 }
 
-func dispatchRPC(req rpcRequest, cfg Config) any {
+func dispatchRPC(ctx context.Context, req rpcRequest, cfg Config) any {
 	switch req.Object {
 	case "luci-rpc":
 		if req.Method == "getHostHints" {
@@ -124,12 +178,12 @@ func dispatchRPC(req rpcRequest, cfg Config) any {
 			return hosthints.LANStatus(cfg.LANIface)
 		}
 	case "luci.fpe":
-		return dispatchFPE(req.Method, req.Params, cfg)
+		return dispatchFPE(ctx, req.Method, req.Params, cfg)
 	}
 	return map[string]any{"error": "Unknown RPC method."}
 }
 
-func dispatchFPE(method string, params map[string]any, cfg Config) any {
+func dispatchFPE(ctx context.Context, method string, params map[string]any, cfg Config) any {
 	switch method {
 	case "flows":
 		if watch, ok := params["watch"].(bool); ok && !watch {
@@ -159,13 +213,16 @@ func dispatchFPE(method string, params map[string]any, cfg Config) any {
 		if !ok || rawKey == nil {
 			return map[string]any{"source": "native", "state": "unsupported"}
 		}
+		if _, isObj := rawKey.(map[string]any); !isObj {
+			return map[string]any{"source": "native", "state": "invalid_selection"}
+		}
 		keyBytes, err := json.Marshal(rawKey)
 		if err != nil {
-			return map[string]any{"source": "native", "state": "invalid_key"}
+			return map[string]any{"source": "native", "state": "invalid_selection"}
 		}
 		var key flows.DetailKey
 		if err := json.Unmarshal(keyBytes, &key); err != nil {
-			return map[string]any{"source": "native", "state": "invalid_key"}
+			return map[string]any{"source": "native", "state": "invalid_selection"}
 		}
 		feed, _ := params["feed"].(string)
 		return cfg.Flows.Detail(key, feed)
@@ -182,7 +239,7 @@ func dispatchFPE(method string, params map[string]any, cfg Config) any {
 		}
 		pol, _ := params["policy"].(string)
 		rev, _ := params["revision"].(string)
-		return cfg.Policy.Save(pol, rev)
+		return cfg.Policy.SaveContext(ctx, pol, rev)
 
 	case "metrics":
 		return cfg.Metrics.ReadMetrics()
@@ -230,12 +287,12 @@ func dispatchFPE(method string, params map[string]any, cfg Config) any {
 
 	case "save_settings":
 		return map[string]any{
-			"error": "Standalone Linux builds configure fped via CLI flags or /etc/systemd/system/fped.service rather than OpenWrt UCI. Use Rules to edit policy.json.",
+			"error": "Standalone Linux builds configure fped via CLI flags, /etc/default/fped, or systemctl edit fped.service rather than OpenWrt UCI. Use Rules to edit policy.json.",
 		}
 
 	case "service":
 		return map[string]any{
-			"error": "Service start/stop is managed by systemd on standalone Linux (use systemctl start|stop|reload fped).",
+			"error": "Service start/stop is managed by systemd on standalone Linux (use systemctl start|stop|restart fped).",
 		}
 
 	case "evidence_status":
@@ -282,26 +339,157 @@ func sysctlState(path string) string {
 	}
 }
 
+func statusString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func statusIntString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case json.Number:
+		return v.String()
+	default:
+		return ""
+	}
+}
+
+func statusBoolPtr(m map[string]any, key string) *bool {
+	if m == nil {
+		return nil
+	}
+	if b, ok := m[key].(bool); ok {
+		return &b
+	}
+	return nil
+}
+
+func statusBoolString(m map[string]any, key string) string {
+	if b := statusBoolPtr(m, key); b != nil {
+		if *b {
+			return "1"
+		}
+		return "0"
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func buildStandaloneSettings(cfg Config) map[string]any {
 	statusRes := cfg.Metrics.ReadStatus()
 	available, _ := statusRes["available"].(bool)
 	statusObj, _ := statusRes["status"].(map[string]any)
+	var effectiveMap map[string]any
+	var appliedMap map[string]any
+	var tcMap map[string]any
 	var effective any
 	var tc any
+	var marking any
 	if available && statusObj != nil {
 		effective = statusObj["native_runtime"]
+		effectiveMap, _ = effective.(map[string]any)
+		if effectiveMap != nil {
+			appliedMap, _ = effectiveMap["applied"].(map[string]any)
+		}
 		tc = statusObj["tc_bpf"]
+		tcMap, _ = tc.(map[string]any)
 	}
 	tsState := sysctlState("/proc/sys/net/netfilter/nf_conntrack_timestamp")
 	acctState := sysctlState("/proc/sys/net/netfilter/nf_conntrack_acct")
 	runningSource := "stopped"
 	if available {
-		if effective != nil {
+		if effectiveMap != nil {
 			runningSource = "native"
 		} else {
 			runningSource = "unknown"
 		}
 	}
+
+	var strictWashVal any
+	var dscpMirrorVal any
+	if b := statusBoolPtr(tcMap, "strict_wash"); b != nil {
+		strictWashVal = *b
+	} else if b := statusBoolPtr(appliedMap, "strict_wash"); b != nil {
+		strictWashVal = *b
+	}
+	if b := statusBoolPtr(tcMap, "dscp_mirror"); b != nil {
+		dscpMirrorVal = *b
+	} else if b := statusBoolPtr(appliedMap, "dscp_mirror"); b != nil {
+		dscpMirrorVal = *b
+	}
+	if effectiveMap != nil || tcMap != nil {
+		marking = map[string]any{
+			"mode":         firstNonEmpty(statusString(effectiveMap, "marking_mode"), statusString(tcMap, "marking_mode")),
+			"early_reason": tcMap["early_reason"],
+			"strict_wash":  strictWashVal,
+			"dscp_mirror":  dscpMirrorVal,
+			"early_rules":  tcMap["early_rules"],
+		}
+		if marking.(map[string]any)["mode"] == "" {
+			marking.(map[string]any)["mode"] = nil
+		}
+	}
+
+	strictWashStr := statusBoolString(tcMap, "strict_wash")
+	if strictWashStr == "" {
+		strictWashStr = statusBoolString(appliedMap, "strict_wash")
+	}
+	dscpMirrorStr := statusBoolString(tcMap, "dscp_mirror")
+	if dscpMirrorStr == "" {
+		dscpMirrorStr = statusBoolString(appliedMap, "dscp_mirror")
+	}
+	earlyMarkingStr := ""
+	if mode := firstNonEmpty(statusString(effectiveMap, "marking_mode"), statusString(tcMap, "marking_mode")); mode != "" {
+		if mode == "early" {
+			earlyMarkingStr = "1"
+		} else if earlyReason := statusString(tcMap, "early_reason"); earlyReason == "disabled" {
+			earlyMarkingStr = "0"
+		} else if earlyReason != "" {
+			earlyMarkingStr = "1"
+		}
+	}
+	enabledStr := ""
+	if available {
+		enabledStr = "1"
+	}
+	backendStr := firstNonEmpty(statusString(appliedMap, "backend"))
+	wanStr := statusString(appliedMap, "wan_interface")
+	zoneStr := statusIntString(appliedMap, "conntrack_zone")
+	flowLimitStr := statusIntString(statusObj, "limit")
+	markTTLStr := statusIntString(appliedMap, "mark_ttl_seconds")
+	retentionStr := statusBoolString(appliedMap, "retention_default")
+	retentionSecStr := statusIntString(appliedMap, "retention_seconds")
+	captureStr := statusString(appliedMap, "capture_interface")
+	captureSideStr := statusString(appliedMap, "capture_side")
+	ctModeStr := firstNonEmpty(statusString(effectiveMap, "conntrack_effective_mode"), statusString(effectiveMap, "conntrack_mode"))
+	workersStr := firstNonEmpty(statusIntString(effectiveMap, "effective_workers"), statusIntString(effectiveMap, "configured_workers"))
+	ringBlocksStr := statusIntString(effectiveMap, "ring_blocks")
+	ringRetireStr := statusIntString(effectiveMap, "ring_retire_ms")
+	queryStr := statusBoolString(effectiveMap, "query_enabled")
+	evidenceStr := statusBoolString(effectiveMap, "evidence_enabled")
+	recentFlowsStr := statusIntString(effectiveMap, "recent_flows")
+	recentTTLStr := statusIntString(effectiveMap, "recent_ttl")
 
 	policyAvailable := false
 	policyPath := ""
@@ -337,49 +525,51 @@ func buildStandaloneSettings(cfg Config) map[string]any {
 	return map[string]any{
 		"config": map[string]any{
 			"fpe": map[string]any{
-				"enabled":    "1",
-				"wan":        "",
-				"wan_hint":   "",
-				"zone":       "0",
-				"flow_limit": "8192",
-				"mark_ttl":   "300",
-				"retention":         "1",
-				"retention_seconds": "15",
-				"backend":           "tc-bpf",
+				"enabled":           enabledStr,
+				"wan":               wanStr,
+				"wan_hint":          "",
+				"zone":              zoneStr,
+				"flow_limit":        flowLimitStr,
+				"mark_ttl":          markTTLStr,
+				"retention":         retentionStr,
+				"retention_seconds": retentionSecStr,
+				"backend":           backendStr,
 			},
 		},
 		"state": map[string]any{
 			"fpe": map[string]any{
+				"standalone":    true,
 				"installed":     true,
 				"running":       available,
 				"boot":          false,
-				"limits":        true,
+				"limits":        flowLimitStr != "" || markTTLStr != "",
 				"tc_interfaces": false,
 				"runtime": map[string]any{
+					"standalone": true,
 					"configured": map[string]any{
 						"dpi_source":            "native",
-						"native_capture":        "",
-						"native_capture_side":   "lan",
-						"native_conntrack_mode": "",
-						"early_marking":         "0",
-						"strict_wash":           "0",
-						"dscp_mirror":           "1",
-						"native_workers":        "1",
-						"native_ring_blocks":    "",
-						"native_ring_retire_ms": "",
+						"native_capture":        captureStr,
+						"native_capture_side":   captureSideStr,
+						"native_conntrack_mode": ctModeStr,
+						"early_marking":         earlyMarkingStr,
+						"strict_wash":           strictWashStr,
+						"dscp_mirror":           dscpMirrorStr,
+						"native_workers":        workersStr,
+						"native_ring_blocks":    ringBlocksStr,
+						"native_ring_retire_ms": ringRetireStr,
 						"native_worker_cpus":    "",
 						"native_writer_cpus":    "",
-						"native_flow_query":     "1",
-						"native_evidence":       "0",
-						"native_recent_flows":   "256",
-						"native_recent_ttl":     "300",
+						"native_flow_query":     queryStr,
+						"native_evidence":       evidenceStr,
+						"native_recent_flows":   recentFlowsStr,
+						"native_recent_ttl":     recentTTLStr,
 						"live_source":           "native",
 					},
 					"supported":                 false,
 					"single":                    true,
 					"parallel":                  true,
 					"evidence_supported":        false,
-					"backend":                   "tc-bpf",
+					"backend":                   backendStr,
 					"profile":                   "",
 					"running_source":            runningSource,
 					"conntrack_timestamp_state": tsState,
@@ -389,6 +579,7 @@ func buildStandaloneSettings(cfg Config) map[string]any {
 					"legacy_config":             []string{},
 					"effective":                 effective,
 					"tc_bpf":                    tc,
+					"marking":                   marking,
 				},
 			},
 		},

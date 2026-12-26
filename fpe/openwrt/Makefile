@@ -26,7 +26,7 @@ FPE_NDPI_INSTALL_DIR:=$(PKG_BUILD_DIR)/ndpi-install
 FPE_EFFECTIVE_NDPI_COMMIT:=$(NDPI_COMMIT)
 else
 FPE_NDPI_INSTALL_DIR:=$(FPE_NATIVE_DPI_PREFIX)
-FPE_EFFECTIVE_NDPI_COMMIT:=$(strip $(FPE_NATIVE_DPI_COMMIT))
+FPE_EFFECTIVE_NDPI_COMMIT:=$(if $(strip $(FPE_NATIVE_DPI_COMMIT)),$(strip $(FPE_NATIVE_DPI_COMMIT)),$(NDPI_COMMIT))
 endif
 
 CMAKE_OPTIONS += -DFPE_BUILD_BPF=ON -DFPE_BUILD_MARK_CT=ON -DFPE_NATIVE_PARALLEL=ON \
@@ -42,7 +42,7 @@ define Package/fpe
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Flow Policy Engine
-  DEPENDS:=+libjson-c +libmnl +libbpf $(BPF_DEPENDS)
+  DEPENDS:=+libjson-c +libmnl +libbpf +kmod-nf-conntrack-netlink $(BPF_DEPENDS)
 endef
 
 define Package/fpe/description

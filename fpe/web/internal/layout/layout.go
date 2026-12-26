@@ -55,14 +55,31 @@ func (s Store) Save(page, rawLayout string) map[string]any {
 		return map[string]any{"error": "Could not create layout defaults directory."}
 	}
 	target := filepath.Join(s.Dir, page+".json")
-	pending := target + ".next"
-	if err := os.WriteFile(pending, []byte(rawLayout), 0600); err != nil {
-		_ = os.Remove(pending)
+	tmp, err := os.CreateTemp(s.Dir, "."+page+".*.tmp")
+	if err != nil {
+		return map[string]any{"error": "Could not save page defaults."}
+	}
+	pending := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(pending)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return map[string]any{"error": "Could not save page defaults."}
+	}
+	if _, err := tmp.Write([]byte(rawLayout)); err != nil {
+		_ = tmp.Close()
+		return map[string]any{"error": "Could not save page defaults."}
+	}
+	if err := tmp.Close(); err != nil {
 		return map[string]any{"error": "Could not save page defaults."}
 	}
 	if err := os.Rename(pending, target); err != nil {
-		_ = os.Remove(pending)
 		return map[string]any{"error": "Could not save page defaults."}
 	}
+	cleanup = false
 	return map[string]any{"layout": obj}
 }

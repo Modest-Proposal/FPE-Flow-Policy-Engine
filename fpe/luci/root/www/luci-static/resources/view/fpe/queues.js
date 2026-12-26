@@ -235,10 +235,10 @@ return view.extend({
 
 		const rateBtn = E('button', { type: 'button', 'data-queue-mode': 'rate' }, _('Live rate'));
 		const shareBtn = E('button', { type: 'button', 'data-queue-mode': 'share' }, _('Total share'));
-		const modeGroup = E('div', { class: 'fpe-segmented', role: 'group', 'aria-label': _('Queue display mode') }, [rateBtn, shareBtn]);
+		const modeGroup = E('div', { class: 'fpe-segmented fpe-modern-only', role: 'group', 'aria-label': _('Queue display mode') }, [rateBtn, shareBtn]);
 
 		const detailsInput = E('input', { type: 'checkbox', checked: showDetails, 'data-queue-details-toggle': '1' });
-		const detailsToggle = E('label', { class: 'fpe-queue-toggle' }, [detailsInput, E('span', {}, _('Extra details'))]);
+		const detailsToggle = E('label', { class: 'fpe-queue-toggle fpe-modern-only' }, [detailsInput, E('span', {}, _('Extra details'))]);
 
 		const liveDot = E('span', { class: 'fpe-live-dot', 'aria-hidden': 'true' });
 		const liveText = E('span', {});
@@ -247,7 +247,7 @@ return view.extend({
 		const liveControls = E('div', { class: 'fpe-queue-live' }, [liveBadge, pauseBtn]);
 
 		const root = E('div', { class: 'fpe-ui fpe-queues' }, [
-			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=41') }),
+			E('link', { rel: 'stylesheet', href: L.resource('fpe', 'fpe.css', '?v=42') }),
 			E('h2', {}, _('Queue Statistics')),
 			workspace.navigation('queues'),
 			E('div', { class: 'cbi-section fpe-tools fpe-queue-toolbar' }, [modeGroup, detailsToggle, liveControls]),

@@ -99,7 +99,8 @@ int native_runtime_drop(void)
         goto fail;
     }
     if (service_uid && (prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L) || setgroups(0, NULL) ||
-                        setgid(service_gid) || setuid(service_uid) ||
+                        setresgid(service_gid, service_gid, service_gid) ||
+                        setresuid(service_uid, service_uid, service_uid) ||
                         prctl(PR_SET_KEEPCAPS, 0L, 0L, 0L, 0L)))
         goto fail;
     for (unsigned i = 0; i < _LINUX_CAPABILITY_U32S_3; i++) {
@@ -160,8 +161,11 @@ static int open_private(const char *directory)
     if (fd < 0)
         return -1;
     struct stat info;
-    if (!fstat(fd, &info) && native_runtime_owner(info.st_uid) && (info.st_mode & 0777) == 0700)
-        return fd;
+    if (!fstat(fd, &info) && native_runtime_owner(info.st_uid)) {
+        mode_t mode = info.st_mode & 0777;
+        if (mode == 0700 || mode == 0750)
+            return fd;
+    }
     close(fd);
     errno = EACCES;
     return -1;
@@ -182,21 +186,28 @@ int native_runtime_directory(const char *path, bool prepare)
         return -1;
     char *ancestor = parent(directory);
     int fd = -1;
+    bool created = false;
     if (!ancestor || !safe_parent(ancestor)) {
         errno = EACCES;
     } else {
         fd = open_private(directory);
         if (fd < 0 && errno == ENOENT && !access(ancestor, W_OK | X_OK)) {
-            if (prepare && (!mkdir(directory, 0700) || errno == EEXIST))
-                fd = open_private(directory);
-            else if (!prepare)
+            if (prepare) {
+                if (!mkdir(directory, 0700)) {
+                    created = true;
+                    fd = open_private(directory);
+                } else if (errno == EEXIST) {
+                    fd = open_private(directory);
+                }
+            } else {
                 fd = -2; /* Creatable, with no filesystem changes during preflight. */
+            }
         }
     }
     if (fd >= 0 && prepare && service_uid) {
         struct stat st;
         if (fstat(fd, &st) || (st.st_uid != service_uid &&
-            (strcmp(strrchr(directory, '/') + 1, "fpe-native") || native_runtime_chown(fd)))) {
+            (!(created || !strcmp(strrchr(directory, '/') + 1, "fpe-native")) || native_runtime_chown(fd)))) {
             close(fd);
             fd = -1;
             errno = EACCES;
@@ -214,7 +225,7 @@ static bool existing_status(const char *path)
         return errno == ENOENT;
     struct stat info;
     bool valid = !fstat(fd, &info) && S_ISREG(info.st_mode) && native_runtime_owner(info.st_uid) &&
-                 (info.st_mode & 077) == 0 && info.st_nlink == 1 && info.st_size <= 32768;
+                 (info.st_mode & 027) == 0 && info.st_nlink == 1 && info.st_size <= 32768;
     struct json_object *document = valid ? json_object_from_fd(fd) : NULL;
     close(fd);
     valid = json_object_is_type(json_object_object_get(document, "updated"), json_type_int) &&
@@ -227,6 +238,10 @@ int native_check_status(const char *path)
 {
     if (!path)
         return 0;
+    if (strlen(path) + sizeof(".next.XXXXXX") > 512) {
+        fprintf(stderr, "Invalid or unowned native FPE_STATUS_FILE: %s\n", path);
+        return -1;
+    }
     if (service_uid) {
         int dir = native_runtime_directory(path, false);
         if (dir == -2)

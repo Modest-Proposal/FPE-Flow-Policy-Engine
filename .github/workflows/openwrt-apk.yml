@@ -190,6 +190,10 @@ jobs:
         run: |
           set -euo pipefail
           SDK="${PWD}/sdk-work"
+          sh fpe/openwrt/stage-sdk.sh "${SDK}" fpe
+          if [ "${{ matrix.build_luci }}" = "true" ]; then
+            sh fpe/openwrt/stage-sdk.sh "${SDK}" luci-app-fpe
+          fi
           (
             cd "${SDK}"
             ./scripts/feeds update base
@@ -203,13 +207,13 @@ jobs:
           CONFIG_NEED_BPF_TOOLCHAIN=y
           CONFIG_USE_LLVM_BUILD=y
           CONFIG_DEVEL=y
+          CONFIG_PACKAGE_fpe=m
           EOF
+            if [ "${{ matrix.build_luci }}" = "true" ]; then
+              echo "CONFIG_PACKAGE_luci-app-fpe=m" >> .config
+            fi
             make defconfig
           )
-          sh fpe/openwrt/stage-sdk.sh "${SDK}" fpe
-          if [ "${{ matrix.build_luci }}" = "true" ]; then
-            sh fpe/openwrt/stage-sdk.sh "${SDK}" luci-app-fpe
-          fi
 
       - name: Compile fpe and luci-app-fpe APKs
         shell: bash
@@ -220,11 +224,20 @@ jobs:
           REV="${GITHUB_SHA::12}"
           JOBS="$(nproc)"
 
+          # Build userspace library dependencies explicitly, then compile fpe with NO_DEPS=1
+          # so +kmod-nf-conntrack-netlink does not trigger packaging all 1,100+ SDK kmods in Config-build.in.
+          make -C "${SDK}" \
+            package/feeds/base/libjson-c/compile \
+            package/feeds/base/libmnl/compile \
+            package/feeds/base/libbpf/compile \
+            -j"${JOBS}"
+
           if [ -f "${NDPI_CACHE}/lib/libndpi.a" ] && \
              [ -f "${NDPI_CACHE}/share/fpe/COPYING-nDPI" ] && \
              [ -f "${NDPI_CACHE}/share/fpe/ndpi-provenance.txt" ]; then
             echo "==> Reusing cached static libnDPI prefix from ${NDPI_CACHE}"
             make -C "${SDK}" package/fpe/compile \
+              NO_DEPS=1 \
               FPE_SOURCE_REVISION="${REV}" \
               FPE_NATIVE_DPI_PREFIX="${NDPI_CACHE}" \
               FPE_NATIVE_DPI_COMMIT="${NDPI_COMMIT}" \
@@ -232,6 +245,7 @@ jobs:
           else
             echo "==> Building pinned static libnDPI (${NDPI_COMMIT}) and fpe with NDPI_BUILD_JOBS=${JOBS}"
             make -C "${SDK}" package/fpe/compile \
+              NO_DEPS=1 \
               FPE_SOURCE_REVISION="${REV}" \
               NDPI_BUILD_JOBS="${JOBS}" \
               -j"${JOBS}" V=s
@@ -279,9 +293,13 @@ jobs:
           test "${FPE_ARCH}" = "${{ matrix.pkg_arch }}"
           case "${FPE_VER}" in *-r1) echo "Error: public APK version must not carry -r1 suffix (${FPE_VER})" >&2; exit 1 ;; esac
 
-          # Confirm zero AppleDouble entries and zero enhanced-only dependencies
+          # Confirm zero AppleDouble entries, required ctnetlink kmod dep, and zero enhanced-only or legacy deps
           test "$("${APK}" adbdump "${FPE_RAW}" | grep -c '\._' || true)" -eq 0
-          if "${APK}" adbdump "${FPE_RAW}" | grep -qE 'kmod-nf-conntrack-netlink|bpftool|ndpid'; then
+          if ! "${APK}" adbdump "${FPE_RAW}" | grep -qE 'kmod-nf-conntrack-netlink'; then
+            echo "ERROR: missing required kmod-nf-conntrack-netlink dependency in ${FPE_RAW}" >&2
+            exit 1
+          fi
+          if "${APK}" adbdump "${FPE_RAW}" | grep -qE 'bpftool|ndpid'; then
             echo "ERROR: unexpected enhanced-only or legacy dependency in ${FPE_RAW}" >&2
             exit 1
           fi

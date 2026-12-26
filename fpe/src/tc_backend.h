@@ -4,8 +4,9 @@
 
 #include "conntrack.h"
 
-/* Private lease values outside the six-bit DSCP range. Never written to a packet. */
-enum { tc_interface_limit = 8, tc_observe = 64, tc_mirror_flag = 128 };
+/* Private lease values outside the six-bit DSCP range. Never written to a packet.
+ * tc_mirror_reply_flag shares bit 64 with tc_observe and is valid only with tc_mirror_flag. */
+enum { tc_interface_limit = 8, tc_observe = 64, tc_mirror_reply_flag = 64, tc_mirror_flag = 128 };
 struct policy;
 struct tc_early {
     const char *object;
@@ -42,5 +43,6 @@ int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *
  * keys from an already retained slot. Return 1 if retained, 0 if none, -1 on error. */
 int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result *connection,
                       uint64_t expires_ns);
+void tc_backend_forget_mirror(struct tc_backend *backend, const struct conntrack_result *connection);
 
 #endif

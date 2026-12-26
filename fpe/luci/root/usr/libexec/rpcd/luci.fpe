@@ -3,7 +3,13 @@
 umask 077
 case "$1:$2" in
     call:save_layout_default|call:save_policy|call:save_settings|call:service|call:evidence_control)
-        exec flock -n /var/lock/fpe-luci.lock /usr/bin/ucode /usr/libexec/fpe-rpc.uc "$@"
+        mkdir -p /var/lock
+        exec 9>>/var/lock/fpe-luci.lock
+        if ! flock -n 9; then
+            printf '{"error":"Another FPE operation is in progress. Try again shortly."}\n'
+            exit 0
+        fi
+        exec /usr/bin/ucode /usr/libexec/fpe-rpc.uc "$@"
         ;;
     *) exec /usr/bin/ucode /usr/libexec/fpe-rpc.uc "$@" ;;
 esac

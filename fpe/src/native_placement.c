@@ -229,6 +229,8 @@ static struct json_object *role_status(const struct native_placement *placement,
                                        const struct cpu_role *role)
 {
     struct json_object *object = json_object_new_object();
+    if (!object)
+        return NULL;
     json_object_object_add(object, "tid", json_object_new_int(role->tid));
     json_object_object_add(object, "configured_cpus", mask_status(placement->bytes, role->requested));
     json_object_object_add(object, "effective_cpus", mask_status(placement->bytes, role->effective));
@@ -272,6 +274,11 @@ struct json_object *native_placement_status(const struct native_placement *place
     struct utsname uts;
     const bool has_uts = uname(&uts) == 0;
     struct json_object *status = json_object_new_object(), *owners = json_object_new_array();
+    if (!status || !owners) {
+        json_object_put(status);
+        json_object_put(owners);
+        return NULL;
+    }
     add_budgets(status, flows, blocks, native_dpi_pending_limit);
     json_object_object_add(status, "ring_block_bytes",
                            blocks ? json_object_new_int(native_ring_block_bytes) : NULL);
@@ -292,6 +299,11 @@ struct json_object *native_placement_status(const struct native_placement *place
     json_object_object_add(status, "writer", role_status(placement, &placement->writer));
     for (unsigned i = 0; i < count; ++i) {
         struct json_object *owner = role_status(placement, count == 1 ? &placement->writer : &placement->workers[i]);
+        if (!owner) {
+            json_object_put(owners);
+            json_object_put(status);
+            return NULL;
+        }
         json_object_object_add(owner, "worker", json_object_new_int(i));
         add_budgets(owner, native_worker_share(flows, count, i), native_worker_share(blocks, count, i),
                     native_worker_share(native_dpi_pending_limit, count, i));

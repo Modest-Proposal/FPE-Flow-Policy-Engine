@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Allow the unprivileged fpe-web service account (used by fpe-web.service) to
+// restart fped.service via systemd/D-Bus without sudo or setuid binaries.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "fpe-web" &&
+        action.lookup("unit") == "fped.service") {
+        var verb = action.lookup("verb");
+        if (verb == "restart" || verb == "reload-or-restart") {
+            return polkit.Result.YES;
+        }
+    }
+});

@@ -189,4 +189,44 @@ assert(st.command({ action: 'delete', id: id2, segment: 1 }, 127, rtStopped).err
 assert(st.command({ action: 'delete', id: id1, segment: 1 }, 127, rtActive).ok, 'delete authoritative finished segment 1');
 assert(!fs.stat(dir + '/request.json') && !fs.stat(dir + '/status.json') && !fs.stat(dir + '/events.jsonl'), 'all files removed');
 assert(st.status(128, rtActive).state == 'idle', 'back to idle');
+
+// Batch B (#332): request.json must be mode 0644 even under umask 077.
+assert(st.command({ action: 'start', id: id1, mode: 'reduced', minutes: 15, mib: 8 }, 130, rtActive).ok, 'start under umask 077');
+const reqStat = fs.lstat(dir + '/request.json');
+assert(reqStat && reqStat.type == 'file' && reqStat.perm?.group_read === true && reqStat.perm?.other_read === true,
+    'request.json must remain group/world readable (0644) under umask 077');
+
+// Batch B (#332): flock contention, legacy mkdir-lock recovery, and symlink guards.
+const blocker = fs.open(lock, 'a', 0600);
+assert(blocker && blocker.lock('xn') === true, 'test acquires flock');
+const contended = st.command({ action: 'stop', id: id1 }, 131, rtActive);
+assert(contended.error && index(contended.error, 'in progress') >= 0, 'command reports flock contention');
+blocker.close();
+assert(st.command({ action: 'stop', id: id1 }, 132, rtActive).ok, 'stop succeeds after flock released');
+
+// Legacy directory lock recovery
+fs.unlink(lock);
+assert(fs.mkdir(lock, 0700), 'create legacy mkdir lock');
+assert(st.command({ action: 'delete', id: id1 }, 133, rtStopped).ok, 'withLock removes legacy dir lock and runs delete');
+assert(fs.lstat(lock)?.type == 'file', 'lock is now regular flock file');
+
+// Symlink lock rejected cleanly
+fs.unlink(lock);
+assert(fs.symlink(dir + '/nonexistent', lock), 'create symlink lock');
+const symLock = st.command({ action: 'start', id: id1, mode: 'reduced', minutes: 15, mib: 8 }, 134, rtActive);
+assert(symLock.error && index(symLock.error, 'Unsafe') >= 0, 'symlink lock rejected');
+fs.unlink(lock);
+
+// Symlink request/status/events rejected cleanly by readJSON() and chunk()
+fs.writefile(dir + '/real.json', sprintf('%J\n', { id: id1, source: 'native', mode: 'reduced', state: 'finished', reason: 'stopped', segment: 0, cap_bytes: 8 * 1024 * 1024, duration_seconds: 900, records: 0, bytes: length(logData), dropped: 0 }));
+fs.writefile(dir + '/real.log', logData);
+fs.symlink(dir + '/real.json', dir + '/status.json');
+fs.symlink(dir + '/real.log', dir + '/events.jsonl');
+assert(st.status(135, rtActive).state == 'interrupted', 'symlink status/log never treated as authoritative finished');
+assert(st.chunk({ id: id1, offset: 0, segment: 0 }).error, 'chunk rejects symlink log');
+fs.unlink(dir + '/status.json');
+fs.unlink(dir + '/events.jsonl');
+fs.unlink(dir + '/real.json');
+fs.unlink(dir + '/real.log');
+fs.unlink(lock);
 print('UCODE_NATIVE_STORE_OK\n');

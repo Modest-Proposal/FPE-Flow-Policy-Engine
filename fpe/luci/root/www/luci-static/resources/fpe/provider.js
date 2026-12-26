@@ -246,7 +246,10 @@ async function snapshot(feed, mode) {
 		const replies=await Promise.all(batches.map(batch=>lookupVendors(batch).catch(()=>null)));
 		const prefixes=Object.assign({},...replies.map(reply=>reply?.prefixes));
 		return hostIndex(hints,prefixes);
-	}).catch(()=>({}));
+	}).catch(()=>{
+		hosts = null;
+		return {};
+	});
 	store.inflight=Promise.all([readSnapshot(feed,store,mode==='refresh'),hosts]).then(([data,index])=>{
 		if (data.source==='native' && data.native_state!=='ready') {
 			if (['source_changed','disabled','unsupported'].includes(data.native_state))

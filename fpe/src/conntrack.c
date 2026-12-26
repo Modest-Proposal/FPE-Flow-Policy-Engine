@@ -6,10 +6,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/netfilter/nf_conntrack_common.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 struct conntrack {
     struct mnl_socket *handle, *watch;
@@ -87,13 +91,28 @@ static bool readable_data(const char *path)
     return present;
 }
 
+static bool btf_conntrack_check(bool btf_vmlinux, const char *btf_mod,
+                                const char *sys_mod, const char *sys_initstate,
+                                const char *proc_max)
+{
+    if (readable_data(btf_mod))
+        return true;
+    return btf_vmlinux &&
+           (access(sys_mod, F_OK) == 0 || readable_data(proc_max)) &&
+           access(sys_initstate, F_OK) != 0;
+}
+
 struct conntrack_capabilities conntrack_capabilities_read(void)
 {
+    bool btf_vmlinux = readable_data("/sys/kernel/btf/vmlinux");
     return (struct conntrack_capabilities) {
         .conntrack_timestamp_state = conntrack_sysctl_state(timestamp_path),
         .conntrack_acct_state = conntrack_sysctl_state(accounting_path),
-        .btf_vmlinux = readable_data("/sys/kernel/btf/vmlinux"),
-        .btf_nf_conntrack = readable_data("/sys/kernel/btf/nf_conntrack"),
+        .btf_vmlinux = btf_vmlinux,
+        .btf_nf_conntrack = btf_conntrack_check(btf_vmlinux, "/sys/kernel/btf/nf_conntrack",
+                                                "/sys/module/nf_conntrack",
+                                                "/sys/module/nf_conntrack/initstate",
+                                                "/proc/sys/net/netfilter/nf_conntrack_max"),
         .kallsyms_available = readable_data("/proc/kallsyms"),
     };
 }
@@ -243,8 +262,17 @@ static int parse_entry(const struct nlmsghdr *msg, struct conntrack *tracker, bo
     uint32_t status = a[CTA_STATUS] ? ntohl(mnl_attr_get_u32(a[CTA_STATUS])) : 0;
     ct->id = ntohl(mnl_attr_get_u32(a[CTA_ID]));
     ct->mark = a[CTA_MARK] ? ntohl(mnl_attr_get_u32(a[CTA_MARK])) : 0;
-    ct->source_nat = (status & IPS_SRC_NAT) != 0;
-    ct->destination_nat = (status & IPS_DST_NAT) != 0;
+    if (destroy && !a[CTA_STATUS] && a[CTA_TUPLE_REPLY]) {
+        /* Linux ctnetlink omits CTA_STATUS on IPCT_DESTROY; infer NAT from tuples. */
+        size_t addr_len = family == AF_INET6 ? 16 : 4;
+        ct->source_nat = ct->response.dst_port != ct->original.src_port ||
+                         memcmp(ct->response.dst, ct->original.src, addr_len) != 0;
+        ct->destination_nat = ct->response.src_port != ct->original.dst_port ||
+                              memcmp(ct->response.src, ct->original.dst, addr_len) != 0;
+    } else {
+        ct->source_nat = (status & IPS_SRC_NAT) != 0;
+        ct->destination_nat = (status & IPS_DST_NAT) != 0;
+    }
 #ifdef FPE_NATIVE_DPI
     ct->confirmed = (status & (IPS_CONFIRMED | IPS_DYING)) == IPS_CONFIRMED;
     if (tracker->timestamp_evidence && a[CTA_TIMESTAMP]) {
@@ -274,9 +302,13 @@ int conntrack_watch(struct conntrack *tracker, uint16_t zone,
     struct mnl_socket *watch = open_socket();
     if (!watch)
         return -1;
+    int rcvbuf = 2 * 1024 * 1024;
+    int watch_fd = mnl_socket_get_fd(watch);
+    if (setsockopt(watch_fd, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof(rcvbuf)) < 0)
+        (void)setsockopt(watch_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
     int group = NFNLGRP_CONNTRACK_DESTROY;
     if (mnl_socket_setsockopt(watch, NETLINK_ADD_MEMBERSHIP, &group, sizeof(group)) < 0 ||
-        fcntl(mnl_socket_get_fd(watch), F_SETFL, O_NONBLOCK) < 0) {
+        fcntl(watch_fd, F_SETFL, O_NONBLOCK) < 0) {
         int error = errno;
         mnl_socket_close(watch);
         errno = error;
@@ -338,6 +370,14 @@ static bool matches(const struct flow_tuple *tuple, const struct flow_tuple *que
         !memcmp(tuple->src, query->src, size) && !memcmp(tuple->dst, query->dst, size);
 }
 
+static uint64_t ct_mono_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
 static int lookup(struct conntrack *tracker, const struct flow_tuple *tuple,
                   struct conntrack_result *result)
 {
@@ -345,17 +385,58 @@ static int lookup(struct conntrack *tracker, const struct flow_tuple *tuple,
     if (!++tracker->sequence)
         ++tracker->sequence;
     struct nlmsghdr *msg = ct_request(buf, IPCTNL_MSG_CT_GET, tracker->sequence, tuple, tracker->zone);
-    if (mnl_socket_sendto(tracker->handle, msg, msg->nlmsg_len) < 0)
-        return -1;
-    int len;
+    ssize_t sent;
     do {
-        len = mnl_socket_recvfrom(tracker->handle, buf, sizeof(buf));
-    } while (len < 0 && errno == EINTR);
-    if (len < 0)
+        sent = mnl_socket_sendto(tracker->handle, msg, msg->nlmsg_len);
+    } while (sent < 0 && errno == EINTR);
+    if (sent < 0)
         return -1;
-    if (!mnl_nlmsg_ok(msg, len) || msg->nlmsg_seq != tracker->sequence ||
-        msg->nlmsg_pid != mnl_socket_get_portid(tracker->handle))
-        return invalid_message();
+    const uint32_t portid = mnl_socket_get_portid(tracker->handle);
+    const int fd = mnl_socket_get_fd(tracker->handle);
+    uint64_t deadline_ns = 0;
+    int len;
+    for (;;) {
+        if (deadline_ns) {
+            uint64_t now_ns = ct_mono_ns();
+            if (!now_ns || now_ns >= deadline_ns) {
+                errno = EAGAIN;
+                return -1;
+            }
+            uint64_t rem_ns = deadline_ns - now_ns;
+            int rem_ms = (int)((rem_ns + 999999ULL) / 1000000ULL);
+            if (rem_ms < 1)
+                rem_ms = 1;
+            struct pollfd pfd = { .fd = fd, .events = POLLIN };
+            int ready = poll(&pfd, 1, rem_ms);
+            if (ready < 0) {
+                if (errno == EINTR)
+                    continue;
+                return -1;
+            }
+            if (ready == 0) {
+                errno = EAGAIN;
+                return -1;
+            }
+        }
+        do {
+            len = mnl_socket_recvfrom(tracker->handle, buf, sizeof(buf));
+        } while (len < 0 && errno == EINTR);
+        if (len < 0)
+            return -1;
+        msg = (struct nlmsghdr *)buf;
+        if (!mnl_nlmsg_ok(msg, len))
+            return invalid_message();
+        if (msg->nlmsg_seq != tracker->sequence || msg->nlmsg_pid != portid) {
+            if (!deadline_ns) {
+                uint64_t now_ns = ct_mono_ns();
+                if (!now_ns)
+                    return invalid_message();
+                deadline_ns = now_ns + 250000000ULL;
+            }
+            continue;
+        }
+        break;
+    }
     if (msg->nlmsg_type == NLMSG_ERROR) {
         if (mnl_cb_run(buf, len, tracker->sequence, msg->nlmsg_pid, NULL, NULL) < 0)
             return errno == ENOENT ? 0 : -1;

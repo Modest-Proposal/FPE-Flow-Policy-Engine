@@ -28,29 +28,10 @@ function evaluate(node, flow) {
 	}
 }
 
-function review(node, flow) {
-	const [key, value] = Object.entries(node)[0];
-	if (key === 'all' || key === 'any') {
-		const children = value.map(child => review(child, flow));
-		return { matched: children.reduce((sum, child) => sum + child.matched, 0),
-			total: children.reduce((sum, child) => sum + child.total, 0) };
-	}
-	return { matched: evaluate(node, flow) === true ? 1 : 0, total: 1 };
-}
-
-function describe(node) {
-	const [key, value] = Object.entries(node)[0];
-	if (key === 'all' || key === 'any')
-		return '(' + value.map(describe).join(key === 'all' ? ' AND ' : ' OR ') + ')';
-	if (key === 'not')
-		return 'NOT ' + describe(value);
-	return (key === 'application' ? 'Application' : 'Category') + ' = ' + JSON.stringify(value);
-}
-
 function first(rules, flow) {
 	if (flow.classification !== 'detected' && flow.classification !== 'detection-update')
 		return null;
 	return rules.find(rule => evaluate(rule.match, flow) === true) || null;
 }
 
-return baseclass.extend({ evaluate, review, describe, first });
+return baseclass.extend({ evaluate, first });

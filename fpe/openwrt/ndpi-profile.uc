@@ -3,10 +3,8 @@
 import * as fs from 'fs';
 
 const librarySource = 'https://github.com/ntop/nDPI/blob/c8443f9747efa204fe8673f1fae99f462267d1f5/src/lib/ndpi_config.c';
-const measured = null;
 
 const diagnostic = [
-    ['ndpi', 'flow_risk.all.info', 'Risk explanations', 'Controls explanatory strings and their allocations. Risk flags remain enabled. Per-risk overrides need native configuration.'],
     ['protos', 'bittorrent.metadata.hash', 'BitTorrent info hash', 'Disabling this omits the hash value and may skip extra BitTorrent inspection. Some consumers still receive an empty hash field.'],
     ['protos', 'http.metadata.req.referer', 'HTTP referrer', 'Disabling this omits the recorded referrer. Rules and external diagnostics that read it can stop matching.'],
     ['protos', 'http.metadata.req.username', 'HTTP username', 'Disabling this omits extracted HTTP usernames from metadata.'],
@@ -47,7 +45,7 @@ export const catalog = [
 ];
 
 export function interfaceName(value) {
-    return type(value) == 'string' && !!match(value, /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,14}$/);
+    return type(value) == 'string' && !!match(value, /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$/);
 };
 
 function integer(value, min, max) {
@@ -77,7 +75,7 @@ const nativeTlsOptions = [
 ];
 
 function nativeOptionSpec(option) {
-    if (option.key == 'flow_risk.all.info' || 'effective' in option)
+    if ('effective' in option)
         return null;
     if (option.section == 'ndpi')
         return { ...option, protocol: null, name: option.key, key: 'global/' + option.key };

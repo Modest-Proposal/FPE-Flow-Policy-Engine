@@ -1,0 +1,9 @@
+# Default configuration overrides for fped.service (standalone Linux).
+# Uncomment and edit values to match your router interfaces, then run:
+#   systemctl restart fped.service
+#
+# FPE_CAPTURE_IFACE=br-lan
+# FPE_CAPTURE_SIDE=lan
+# FPE_CONNTRACK_MODE=standard
+# FPE_WAN_IFACE=eth0
+# FPE_CONNTRACK_ZONE=0

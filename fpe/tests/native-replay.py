@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-policy = Path(__file__).resolve().parents[1] / "experimental/libndpi-offline/runtime-policy.json"
-# Same single UDP datagram as experimental/libndpi-offline/runtime.md.
+policy = Path(__file__).resolve().parent / "fixtures/runtime-policy.json"
+# Synthetic single UDP datagram for deterministic PCAP replay checks.
 frame = bytes.fromhex("0200000000010200000000020800450000230001000040118e18c000027b"
                       "c6336402eb35f223000f00008c030a7e1000ff")
 

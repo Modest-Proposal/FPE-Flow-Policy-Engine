@@ -46,8 +46,9 @@ Json *policy_parse_json(const char *s, size_t n, size_t limit)
     struct json_tokener *tok = json_tokener_new_ex(48);
     if (!tok) fail("out of memory");
     json_tokener_set_flags(tok, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
-    Json *v = json_tokener_parse_ex(tok, s, (int)n + 1);
-    if (json_tokener_get_error(tok) != json_tokener_success || !type(v, json_type_object))
+    Json *v = json_tokener_parse_ex(tok, s, (int)n);
+    if (json_tokener_get_error(tok) != json_tokener_success ||
+        json_tokener_get_parse_end(tok) != n || !type(v, json_type_object))
         fail("expected a complete JSON object");
     json_tokener_free(tok);
     return v;
@@ -459,21 +460,6 @@ static const char *action(Json *winner, Json *flow)
 static int rule_matches(Json *rule, Json *flow, Json *indices)
 {
     return expression(field(rule,"when"),eq(string(field(rule,"match")),"any"),flow,indices,NULL) == MATCH;
-}
-
-Json *policy_inspect(Json *rules, size_t index, Json *flow)
-{
-    Json *rule = item(rules,index), *out = json_object_new_object(), *trace = json_object_new_array();
-    int state = expression(field(rule,"when"),eq(string(field(rule,"match")),"any"),flow,NULL,trace);
-    int winner = state == MATCH ? policy_winner(rules,flow) : -1;
-    json_object_object_add(out,"state",json_object_new_int(state));
-    json_object_object_add(out,"checks",trace);
-    if (winner >= 0) {
-        Json *first = item(rules,(size_t)winner);
-        json_object_object_add(out,"winner",json_object_get(field(first,"name")));
-        json_object_object_add(out,"action",json_object_new_string(action(first,flow)));
-    }
-    return out;
 }
 
 int policy_winner(Json *rules, Json *flow)

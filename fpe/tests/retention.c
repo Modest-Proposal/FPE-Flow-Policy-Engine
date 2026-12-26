@@ -6,13 +6,16 @@
 #include <assert.h>
 #include <netinet/in.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #define SECOND UINT64_C(1000000000)
 
-struct tc_backend { uint32_t id; unsigned int dscp; uint64_t deadline; };
+struct tc_backend { uint32_t id; unsigned int dscp; uint64_t deadline; uint64_t preserve; };
 static struct tc_backend map;
 static struct conntrack_result live;
-static unsigned int lookups, writes, retains;
+static unsigned int lookups, writes, retains, forgets;
 static time_t seconds = 100;
 
 int __wrap_clock_gettime(clockid_t clock, struct timespec *now)
@@ -35,10 +38,9 @@ void tc_backend_close(struct tc_backend *backend) { (void)backend; }
 int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *ct,
                      uint64_t expires, unsigned int dscp, uint64_t preserve)
 {
-    (void)preserve;
     ++writes;
     if (expires || backend->id == ct->id)
-        *backend = (struct tc_backend) { expires ? ct->id : 0, dscp, expires };
+        *backend = (struct tc_backend) { expires ? ct->id : 0, dscp, expires, preserve };
     return 0;
 }
 
@@ -52,6 +54,12 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
         return 0;
     backend->deadline = expires;
     return 1;
+}
+
+void tc_backend_forget_mirror(struct tc_backend *backend, const struct conntrack_result *ct)
+{
+    (void)backend; (void)ct;
+    ++forgets;
 }
 
 int conntrack_find(struct conntrack *tracker, const struct flow_tuple *tuple,
@@ -145,4 +153,107 @@ int main(void)
     assert(map.id == live.id && map.dscp == tc_observe);
     assert(enforcer_connection_destroyed(e, &live) == 1 && !map.id && !enforcer_stats(e).provisional);
     assert(!enforcer_close(e));
+
+    /* #303 / #306: mirror scoping, passive preservation, fallback withdrawal, and handoff. */
+    struct tc_interfaces mirror_ifaces = { .dscp_mirror = true };
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    live = connection(10, 45010);
+    live.confirmed = true;
+    live.started_ns = 1000;
+    live.response = (struct flow_tuple) {
+        .family = AF_INET, .protocol = IPPROTO_UDP, .src_port = 443, .dst_port = 45010,
+    };
+    /* Passive mirror CS1 (8) from original side installs mirrored CS1. */
+    assert(enforcer_apply(e, &live, classification_mirror, true, 8, ~UINT64_C(1), false, 0) == 1);
+    assert(map.id == 10 && map.dscp == (8u | tc_mirror_flag) && map.preserve == ~UINT64_C(1));
+    /* Explicit AF31 (26) with timed retention replaces mirror. */
+    assert(classify(e, 26, 30) == 1);
+    assert(map.id == 10 && map.dscp == 26);
+    /* Passive mirror observation must preserve active explicit AF31. */
+    assert(enforcer_apply(e, &live, classification_mirror, true, 8, ~UINT64_C(1), false, 0) == enforcement_preserved);
+    assert(map.dscp == 26);
+    /* classification_unresolved withdraws a non-restored live mark (restored marks stay protected below). */
+    assert(enforcer_apply(e, &live, classification_unresolved, false, 0, 0, false, 0) == 1);
+    assert(!map.id);
+    assert(classify(e, 26, 30) == 1);
+    /* Conclusive mirror fallback after definitive no-match replaces explicit AF31 and clears retention. */
+    assert(enforcer_apply(e, &live, classification_mirror_fallback, true,
+                          8u | tc_mirror_reply_flag, ~UINT64_C(1), false, 0) == 1);
+    assert(map.id == 10 && map.dscp == (8u | tc_mirror_reply_flag | tc_mirror_flag));
+    assert(enforcer_connection_destroyed(e, &live) == 1 && !map.id && !enforcer_stats(e).provisional);
+
+    /* Observe is protected from passive mirror, replaced by conclusive mirror fallback. */
+    assert(enforcer_apply(e, &live, classification_observe, false, 0, 0, false, 0) == 1);
+    assert(map.dscp == tc_observe);
+    assert(enforcer_apply(e, &live, classification_mirror, true, 8, ~UINT64_C(1), false, 0) == enforcement_preserved);
+    assert(map.dscp == tc_observe);
+    assert(enforcer_apply(e, &live, classification_mirror_fallback, true, 8, ~UINT64_C(1), false, 0) == 1);
+    assert(map.dscp == (8u | tc_mirror_flag));
+
+    /* Save/restore preserves tc_mirror_reply_flag across clean restart handoff. */
+    char handoff[] = "/tmp/fpe-ret-handoff.XXXXXX";
+    int hfd = mkstemp(handoff);
+    assert(hfd >= 0);
+    close(hfd);
+    assert(enforcer_save_tc(e, handoff, "ctx-mirror") == 0);
+    assert(!enforcer_close(e));
+
+    map = (struct tc_backend){0};
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    assert(enforcer_restore_tc(e, NULL, handoff, "ctx-mirror") == 1);
+    assert(map.id == 10 && map.dscp == (8u | tc_mirror_flag));
+    /* Restored explicit AF31 stays protected from classification_unresolved and passive mirror. */
+    assert(enforcer_apply(e, &live, classification, true, 26, 0, false, 0) == 1);
+    assert(enforcer_save_tc(e, handoff, "ctx-mirror") == 0);
+    assert(!enforcer_close(e));
+    map = (struct tc_backend){0};
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    assert(enforcer_restore_tc(e, NULL, handoff, "ctx-mirror") == 1);
+    assert(map.dscp == 26);
+    assert(enforcer_apply(e, &live, classification_unresolved, false, 0, 0, false, 0) == 0);
+    assert(enforcer_apply(e, &live, classification_mirror, true, 8, ~UINT64_C(1), false, 0) == enforcement_preserved);
+    assert(map.dscp == 26);
+    /* Missing/mismatched slot on DESTROY calls tc_backend_forget_mirror when dscp_mirror is enabled. */
+    struct conntrack_result ghost = connection(99, 45099);
+    forgets = 0;
+    assert(enforcer_connection_destroyed(e, &ghost) == 0 && forgets == 1);
+    assert(!enforcer_close(e));
+
+    /* Delayed DESTROY with slab-reused ct->id (standard mode, started_ns == 0)
+     * but mismatched response tuple must NOT kill the live SNAT slot. */
+    struct conntrack_result snat_live = connection(10, 45010);
+    snat_live.source_nat = true;
+    snat_live.response.family = AF_INET;
+    snat_live.response.protocol = IPPROTO_TCP;
+    snat_live.response.src_port = 443;
+    snat_live.response.dst_port = 55001;
+    struct conntrack_result stale_destroy = snat_live;
+    stale_destroy.response.dst_port = 55000;
+    map = (struct tc_backend){0};
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    assert(enforcer_apply(e, &snat_live, classification, true, 26, 0, false, 0) == 1);
+    assert(map.id == 10 && map.dscp == 26);
+    forgets = 0;
+    assert(enforcer_connection_destroyed(e, &stale_destroy) == 0);
+    assert(forgets == 1 && map.id == 10 && map.dscp == 26);
+    assert(!enforcer_close(e));
+
+    /* Reply-direction mirrored DSCP survives save/restore intact. */
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    assert(enforcer_apply(e, &live, classification_mirror, true,
+                          26u | tc_mirror_reply_flag, ~UINT64_C(1), false, 0) == 1);
+    assert(enforcer_save_tc(e, handoff, "ctx-mirror-reply") == 0);
+    assert(!enforcer_close(e));
+    map = (struct tc_backend){0};
+    e = enforcer_open_tc(NULL, NULL, &mirror_ifaces, NULL, 1, 30, false);
+    assert(e);
+    assert(enforcer_restore_tc(e, NULL, handoff, "ctx-mirror-reply") == 1);
+    assert(map.dscp == (26u | tc_mirror_reply_flag | tc_mirror_flag));
+    assert(!enforcer_close(e));
+    unlink(handoff);
 }

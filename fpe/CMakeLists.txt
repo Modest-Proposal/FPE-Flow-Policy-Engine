@@ -32,7 +32,6 @@ target_link_libraries(fped PRIVATE PkgConfig::JSONC PkgConfig::MNL PkgConfig::LI
   "${FPE_NDPI_ROOT}/lib/libndpi.a" m Threads::Threads)
 
 option(FPE_NATIVE_PARALLEL "Enable the parallel native runtime" ON)
-option(FPE_NATIVE_WORKER_PROOF "Build the isolated native worker prototype" OFF)
 if(FPE_NATIVE_PARALLEL)
   target_compile_definitions(fped PRIVATE FPE_NATIVE_PARALLEL)
   target_sources(fped PRIVATE src/native_parallel.c src/native_workers.c)
@@ -40,7 +39,7 @@ endif()
 install(TARGETS fped RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR})
 
 option(FPE_BUILD_BPF "Build and install the TC BPF object using clang" ON)
-if(FPE_BUILD_BPF OR FPE_NATIVE_WORKER_PROOF OR FPE_NATIVE_PARALLEL)
+if(FPE_BUILD_BPF OR FPE_NATIVE_PARALLEL)
   find_program(FPE_BPF_CLANG NAMES clang-19 clang-18 clang-17 clang-16 clang)
   if(NOT FPE_BPF_CLANG)
     message(FATAL_ERROR "Set FPE_BPF_CLANG to a clang executable with the BPF target")
@@ -90,25 +89,13 @@ if(FPE_BUILD_BPF OR FPE_NATIVE_WORKER_PROOF OR FPE_NATIVE_PARALLEL)
       install(FILES "${ct_object}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/bpf")
     endif()
   endif()
-  if(FPE_NATIVE_WORKER_PROOF OR FPE_NATIVE_PARALLEL)
+  if(FPE_NATIVE_PARALLEL)
     set(pair_source "${CMAKE_CURRENT_SOURCE_DIR}/bpf/pair.bpf.c")
     set(pair_object "${CMAKE_CURRENT_BINARY_DIR}/fpe-pair.bpf.o")
     fpe_compile_bpf(fpe_pair_bpf "${pair_source}" "${pair_object}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/flow_owner.h")
-    if(FPE_NATIVE_PARALLEL)
-      add_dependencies(fped fpe_pair_bpf)
-      install(FILES "${pair_object}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/bpf")
-    endif()
-  endif()
-  if(FPE_NATIVE_WORKER_PROOF)
-    add_executable(fpe-worker-proof experimental/native-workers/check.c src/native_dpi.c src/native_ring.c src/native_workers.c src/native_placement.c)
-    target_compile_features(fpe-worker-proof PRIVATE c_std_11)
-    target_compile_options(fpe-worker-proof PRIVATE -Wall -Wextra -Wpedantic)
-    target_include_directories(fpe-worker-proof PRIVATE src)
-    target_include_directories(fpe-worker-proof SYSTEM PRIVATE "${FPE_NDPI_ROOT}/include/ndpi")
-    target_link_libraries(fpe-worker-proof PRIVATE PkgConfig::LIBBPF PkgConfig::JSONC
-      "${FPE_NDPI_ROOT}/lib/libndpi.a" Threads::Threads m)
-    add_dependencies(fpe-worker-proof fpe_pair_bpf)
+    add_dependencies(fped fpe_pair_bpf)
+    install(FILES "${pair_object}" DESTINATION "${CMAKE_INSTALL_LIBDIR}/bpf")
   endif()
 endif()
 
@@ -126,8 +113,128 @@ if(FPE_HARDENING)
   foreach(hardened_target IN ITEMS fped fpe-performance)
     target_compile_options(${hardened_target} PRIVATE
       -fstack-protector-strong
-      $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE>
-      $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=2>)
+      $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>
+      $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=2>)
     target_link_options(${hardened_target} PRIVATE -pie -Wl,-z,relro,-z,now)
   endforeach()
+endif()
+
+include(CTest)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+  # Only the test targets below rely on assert() for checks and fixture setup.
+  add_compile_options(-UNDEBUG)
+  add_test(NAME fpe_starter_policy
+    COMMAND $<TARGET_FILE:fped> --check-policy "${CMAKE_CURRENT_SOURCE_DIR}/policies/default-starter.json")
+  add_test(NAME fpe_runtime_policy_fixture
+    COMMAND $<TARGET_FILE:fped> --check-policy "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-policy.json")
+  add_test(NAME fpe_native_profile
+    COMMAND $<TARGET_FILE:fped> --check-native-profile)
+  add_test(NAME fpe_version
+    COMMAND $<TARGET_FILE:fped> --version)
+
+  add_executable(test_compiled_policy tests/compiled_policy.c "${FLOWDSCP_MATCHER}")
+  target_compile_features(test_compiled_policy PRIVATE c_std_11)
+  target_compile_definitions(test_compiled_policy PRIVATE policy_load=flowdscp_policy_load)
+  target_include_directories(test_compiled_policy PRIVATE src/flowpolicy)
+  target_link_libraries(test_compiled_policy PRIVATE PkgConfig::JSONC Threads::Threads)
+  add_test(NAME fpe_compiled_policy COMMAND test_compiled_policy)
+
+  add_executable(test_ipv6_options tests/ipv6_options.c)
+  target_compile_features(test_ipv6_options PRIVATE c_std_11)
+  target_link_libraries(test_ipv6_options PRIVATE PkgConfig::LIBBPF)
+  add_test(NAME fpe_ipv6_options COMMAND test_ipv6_options)
+
+  add_executable(test_l3_marking tests/l3_marking.c)
+  target_compile_features(test_l3_marking PRIVATE c_std_11)
+  target_link_libraries(test_l3_marking PRIVATE PkgConfig::LIBBPF)
+  add_test(NAME fpe_l3_marking COMMAND test_l3_marking)
+
+  add_executable(test_bpf_a2_logic tests/bpf_a2_logic.c src/early_policy.c src/policy.c "${FLOWDSCP_MATCHER}")
+  target_compile_features(test_bpf_a2_logic PRIVATE c_std_11)
+  target_include_directories(test_bpf_a2_logic PRIVATE src)
+  target_link_libraries(test_bpf_a2_logic PRIVATE PkgConfig::LIBBPF PkgConfig::JSONC Threads::Threads)
+  add_test(NAME fpe_bpf_a2_logic COMMAND test_bpf_a2_logic)
+
+  add_executable(test_bpf_ct_a2_logic tests/bpf_ct_a2_logic.c)
+  target_compile_features(test_bpf_ct_a2_logic PRIVATE c_std_11)
+  target_link_libraries(test_bpf_ct_a2_logic PRIVATE PkgConfig::LIBBPF)
+  add_test(NAME fpe_bpf_ct_a2_logic COMMAND test_bpf_ct_a2_logic)
+
+  add_executable(test_conntrack_resilience tests/conntrack_resilience.c)
+  target_compile_features(test_conntrack_resilience PRIVATE c_std_11)
+  target_compile_definitions(test_conntrack_resilience PRIVATE FPE_NATIVE_DPI)
+  target_link_options(test_conntrack_resilience PRIVATE
+    -Wl,--wrap=mnl_socket_sendto,--wrap=mnl_socket_recvfrom,--wrap=mnl_socket_get_portid,--wrap=mnl_socket_get_fd)
+  target_link_libraries(test_conntrack_resilience PRIVATE PkgConfig::MNL)
+  add_test(NAME fpe_conntrack_resilience COMMAND test_conntrack_resilience)
+
+  add_executable(test_retention tests/retention.c src/enforce.c src/native_runtime.c)
+  target_compile_features(test_retention PRIVATE c_std_11)
+  target_compile_definitions(test_retention PRIVATE FPE_TC_BPF FPE_NATIVE_DPI)
+  target_compile_options(test_retention PRIVATE -ffunction-sections)
+  target_link_options(test_retention PRIVATE -Wl,--wrap=clock_gettime,--gc-sections)
+  target_link_libraries(test_retention PRIVATE PkgConfig::JSONC)
+  add_test(NAME fpe_retention COMMAND test_retention)
+
+  add_executable(test_mirror_scoping tests/mirror_scoping.c src/native_dpi.c src/conntrack.c)
+  target_compile_features(test_mirror_scoping PRIVATE c_std_11)
+  target_compile_definitions(test_mirror_scoping PRIVATE FPE_NATIVE_DPI)
+  target_include_directories(test_mirror_scoping SYSTEM PRIVATE "${FPE_NDPI_ROOT}/include/ndpi")
+  target_link_libraries(test_mirror_scoping PRIVATE "${FPE_NDPI_ROOT}/lib/libndpi.a" PkgConfig::MNL m Threads::Threads)
+  add_test(NAME fpe_mirror_scoping COMMAND test_mirror_scoping)
+
+  add_executable(test_mirror_fallback tests/mirror_fallback.c src/enforce.c src/native_query.c
+    src/native_evidence.c src/native_policy.c src/policy.c "${FLOWDSCP_MATCHER}")
+  target_compile_features(test_mirror_fallback PRIVATE c_std_11)
+  target_compile_definitions(test_mirror_fallback PRIVATE FPE_NATIVE_DPI FPE_TC_BPF
+    FPE_BUILD_VERSION="" FPE_SOURCE_REVISION="" FPE_NDPI_COMMIT="")
+  target_compile_options(test_mirror_fallback PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(test_mirror_fallback PRIVATE -Wl,--gc-sections)
+  target_include_directories(test_mirror_fallback PRIVATE src)
+  target_link_libraries(test_mirror_fallback PRIVATE PkgConfig::JSONC)
+  add_test(NAME fpe_mirror_fallback COMMAND test_mirror_fallback)
+
+  add_executable(test_mirror_fallback_parallel tests/mirror_fallback_parallel.c src/enforce.c
+    src/native_query.c src/native_evidence.c src/native_policy.c src/policy.c "${FLOWDSCP_MATCHER}")
+  target_compile_features(test_mirror_fallback_parallel PRIVATE c_std_11)
+  target_compile_definitions(test_mirror_fallback_parallel PRIVATE FPE_NATIVE_DPI FPE_TC_BPF FPE_NATIVE_PARALLEL)
+  target_compile_options(test_mirror_fallback_parallel PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(test_mirror_fallback_parallel PRIVATE -Wl,--gc-sections)
+  target_include_directories(test_mirror_fallback_parallel PRIVATE src)
+  target_link_libraries(test_mirror_fallback_parallel PRIVATE PkgConfig::JSONC Threads::Threads)
+  add_test(NAME fpe_mirror_fallback_parallel COMMAND test_mirror_fallback_parallel)
+
+  add_executable(test_native_dpi_hardening tests/native_dpi_hardening.c src/conntrack.c)
+  target_compile_features(test_native_dpi_hardening PRIVATE c_std_11)
+  target_compile_definitions(test_native_dpi_hardening PRIVATE FPE_NATIVE_DPI)
+  target_include_directories(test_native_dpi_hardening SYSTEM PRIVATE "${FPE_NDPI_ROOT}/include/ndpi")
+  target_link_libraries(test_native_dpi_hardening PRIVATE "${FPE_NDPI_ROOT}/lib/libndpi.a" PkgConfig::MNL m Threads::Threads)
+  add_test(NAME fpe_native_dpi_hardening COMMAND test_native_dpi_hardening)
+
+  add_executable(test_parallel_resilience tests/parallel_resilience.c src/enforce.c
+    src/native_query.c src/native_evidence.c src/native_policy.c src/policy.c "${FLOWDSCP_MATCHER}")
+  target_compile_features(test_parallel_resilience PRIVATE c_std_11)
+  target_compile_definitions(test_parallel_resilience PRIVATE FPE_NATIVE_DPI FPE_TC_BPF FPE_NATIVE_PARALLEL)
+  target_compile_options(test_parallel_resilience PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(test_parallel_resilience PRIVATE -Wl,--gc-sections)
+  target_include_directories(test_parallel_resilience PRIVATE src)
+  target_link_libraries(test_parallel_resilience PRIVATE PkgConfig::JSONC Threads::Threads)
+  add_test(NAME fpe_parallel_resilience COMMAND test_parallel_resilience)
+
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    add_test(NAME fpe_check_policy_cli
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_policy_cli.py" $<TARGET_FILE:fped>)
+    add_test(NAME fpe_native_replay
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/native-replay.py" $<TARGET_FILE:fped>)
+    if(FPE_BUILD_BPF)
+      set(stock_check --objects-only)
+      if(NOT FPE_NATIVE_PARALLEL)
+        set(stock_check --marker-only)
+      endif()
+      add_test(NAME fpe_stock_bpf_objects
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/stock-compatibility.py"
+          "${CMAKE_CURRENT_BINARY_DIR}" ${stock_check})
+    endif()
+  endif()
 endif()

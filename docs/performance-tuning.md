@@ -1,22 +1,22 @@
 # Performance Tuning Guide (High-Power Routers & x86_64)
 
-Flow Policy Engine ships with conservative defaults (`native_workers '1'`, `flow_limit '8192'`, `early_marking '0'`) so it runs reliably on 256 MiB–512 MiB ARM routers out of the box. On higher-power ARM64 appliances (such as RK3588 / NanoPi R6S) and `x86_64` routers (N100, N305, Xeon, multi-gigabit links), tuning worker count, CPU pinning, ring sizing, and early marking unlocks much higher throughput with lower tail latency and zero ring drops.
+Flow Policy Engine ships with conservative defaults (`native_workers '1'`, `flow_limit '8192'`, `early_marking '0'`) so it runs reliably on 256 MiB–512 MiB ARM routers out of the box. On higher-power ARM64 appliances (such as RK3588 / NanoPi R6S) and `x86_64` routers (N100, N305, Xeon, multi-gigabit hosts), the profiles below provide **starting points** for tuning worker count, CPU pinning, ring sizing, and early marking. High-rate throughput (500 Mbps–10 Gbps) and loaded-latency figures have **not** yet been formally benchmarked; measure on your own hardware and link before keeping aggressive overrides.
 
 ---
 
-## Quick-Reference Hardware Profiles
+## Quick-Reference Starting-Point Profiles
 
-All three profiles are available as one-click presets under **LuCI → Flow Policy Engine → Settings → Hardware Performance Profile** (automatically adapting `early_marking` and `native_conntrack_mode` to your kernel's detected capabilities while preserving your interfaces and rules):
+All three profiles are available as policy-neutral presets under **LuCI → Flow Policy Engine → Settings → Hardware Performance Profile** (automatically adapting `early_marking` and `native_conntrack_mode` to your kernel's detected capabilities while preserving your policy options, interfaces, and rules). Treat these as **starting points** — actual capacity depends on connection rate, rule complexity, CPU scheduling, and shaper load.
 
-| Profile | Typical Hardware | Link Speed | `native_workers` | `flow_limit` | `native_ring_blocks` | `native_ring_retire_ms` | `early_marking` | `native_recent_flows` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Compact Router** | 2–4 cores, 256–512 MiB RAM (OpenWrt One, Flint 2, RPi 4) | Up to 500 Mbps | `1` | `8192` | — *(1 worker)* | — *(1 worker)* | `0` | `256` |
-| **Performance Router** | 4–8 cores, 2–8 GiB RAM (NanoPi R6S, Orange Pi 5, RPi 5) | 1–2.5 Gbps | `2` | `16384` | `32` | `6` | `1` *(if BTF available)* | `256` |
-| **Multi-Gig Appliance** | 4–8+ cores, 4–16 GiB RAM (N100, N305, mini-PCs) | 2.5–10 Gbps | `4` | `32768` | `64` | `4` | `1` *(if BTF available)* | `512` |
+| Profile | Typical Hardware | `native_workers` | `flow_limit` | `native_ring_blocks` | `native_ring_retire_ms` | `early_marking` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Compact Router** | 2–4 cores, 256–512 MiB RAM (OpenWrt One, Flint 2, RPi 4) | `1` | `8192` | — *(1 worker)* | — *(1 worker)* | `0` |
+| **Performance Router** | 4–8 cores, 2–8 GiB RAM (NanoPi R6S, Orange Pi 5, RPi 5) | `2` | `16384` | `32` | `6` | `1` *(if BTF available)* |
+| **Multi-Gig Appliance** | 4–8+ cores, 4–16 GiB RAM (N100, N305, mini-PCs) | `4` | `32768` | `64` | `4` | `1` *(if BTF available)* |
 
 > **Parallel defaults:** `native_ring_blocks` (default `16`) and `native_ring_retire_ms` (default `20` ms) apply when `native_workers` is `2`–`8`.
 >
-> **Rule of thumb:** Always leave dedicated CPU cores for NIC IRQs, `NET_RX`/`NET_TX` softirqs, and CAKE SQM shaping. Never pin FPE workers onto the same cores handling your WAN/LAN NIC interrupts or CAKE qdiscs.
+> **Rule of thumb:** Measure actual interrupt and scheduler load (`/proc/interrupts`, `/proc/softirqs`, `mpstat -P ALL 1` or `top`) before pinning CPUs so FPE workers do not compete with the busiest NIC IRQ or CAKE shaping core.
 
 ---
 
@@ -182,11 +182,20 @@ kill -USR1 "$(pidof fped)"
 cat /var/run/fpe-native/enforcement.json
 ```
 
-Check these counters under peak load:
-- **`ring_drops` / `ring_freezes`:** Should stay `0`. If rising, add a worker (`native_workers`), increase `native_ring_blocks`, or move workers off IRQ/CAKE cores.
-- **`capacity_skips`:** Should stay `0`. If rising, increase `flow_limit`.
-- **`destroy_overflows` / `recovery_discards`:** Should stay `0`. If rising, check `native_writer_cpus` contention.
-- **`tc_bpf.marking_mode`:** Confirm `"early"` when `early_marking '1'` is enabled; if `"stock"`, inspect `tc_bpf.early_reason`.
+Check these counters under representative load:
+- **Busiest single core:** Check per-core utilization (`mpstat -P ALL 1` or `htop`/`top`) during peak load — sustained saturation on the NIC IRQ, CAKE, or a worker core will drive latency spikes before total CPU looks high.
+- **Loaded latency / CAKE tin delay:** Compare `tc -s qdisc` average/peak tin delay and an interactive latency test (e.g. `flent` or ping under load) before and after tuning.
+- **`ring_drops` / `ring_freezes`:** Prefer keeping at `0`. If rising, add a worker (`native_workers`), increase `native_ring_blocks`, or move workers off busy IRQ/CAKE cores.
+- **`capacity_skips`:** Prefer keeping at `0`. If rising, increase `flow_limit`.
+- **`destroy_overflows` / `recovery_discards`:** Prefer keeping at `0`. If rising, check `native_writer_cpus` contention.
+- **`tc_bpf.marking_mode` & `tc_bpf.early_reason`:** Confirm `"early"` when `early_marking '1'` is enabled; if `"stock"`, inspect `tc_bpf.early_reason` (note explicit `--tc-upload-interface` + `--tc-wan-interface` ingress hooks are required).
 - **`tc_bpf.packets.rewrite_failures`:** Should stay `0`.
+
+### Rollback
+If tuning increases CPU, drops, or latency, switch back to **Compact Router** in LuCI Settings (or restore your saved `/etc/config/fpe` / `/etc/default/fped` backup) and restart FPE:
+```sh
+/etc/init.d/fpe restart          # OpenWrt
+systemctl restart fped.service   # Standalone Linux
+```
 
 Remember to keep **hardware/software flow offloading disabled** (`option flow_offloading '0'`) and configure SQM/CAKE with `nowash` (e.g., `diffserv4` + `nowash` on ingress/egress) so kernel offloading never bypasses TC-BPF marking and CAKE never strips FPE's DSCP marks.

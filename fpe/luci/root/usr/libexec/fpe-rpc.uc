@@ -3,7 +3,6 @@
 
 import * as fs from 'fs';
 import { cursor } from 'uci';
-import { store } from '/usr/share/ucode/fpe/evidence.uc';
 import { nativeStore } from '/usr/share/ucode/fpe/native-evidence.uc';
 import { nativePage, nativeDetail } from '/usr/share/ucode/fpe/native-flows.uc';
 import { snapshot as queueStats } from '/usr/share/ucode/fpe/queue-stats.uc';
@@ -13,7 +12,6 @@ import { interfaceName, nativeProfilePath, nativeProfileReadback, prepareNativeP
 
 const policyFile = '/etc/fpe/policy.json';
 const services = ['fpe'];
-const legacyEvidence = store('/var/run/fpe-live/evidence');
 const nativeEvidence = nativeStore('/var/run/fpe-native/evidence');
 const signatures = {
     flows: { feed: '', watch: true, native_cursor: '', native_projection: true }, policy: {}, settings: {}, metrics: {}, versions: {}, queue_stats: {},
@@ -116,7 +114,14 @@ function savePolicy(args) {
         fs.unlink(pending);
         return { error: 'FPE rejected the policy. Check for duplicate names, empty conditions or excessive nesting.' };
     }
-    const previous = json(current.policy), next = json(args.policy);
+    let previous, next;
+    try {
+        previous = json(current.policy);
+        next = json(args.policy);
+    } catch (e) {
+        fs.unlink(pending);
+        return { error: 'Invalid policy JSON.' };
+    }
     const hasPriority = document => length(document.rules) && document.rules[0].priority != null;
     const backup = policyFile + '.pre-priority';
     if (!hasPriority(previous) && hasPriority(next) && !fs.stat(backup) &&
@@ -150,12 +155,24 @@ function interfaceList(value) {
 }
 
 function tcDevice(name) {
-    return type(name) == 'string' && match(name, /^[a-zA-Z0-9_.-]{1,15}$/) &&
-        name != '.' && name != '..';
+    return interfaceName(name);
 }
 
 function tcDeviceType(name) {
     return trim(fs.readfile('/sys/class/net/' + name + '/type', 16) ?? '');
+}
+
+function uciBool(value, fallback) {
+    if (value == null || value == '')
+        return !!fallback;
+    if (type(value) == 'bool')
+        return value;
+    const text = lc(trim('' + value));
+    if (index(['1', 'true', 'yes', 'on', 'enabled'], text) >= 0)
+        return true;
+    if (index(['0', 'false', 'no', 'off', 'disabled'], text) >= 0)
+        return false;
+    return !!fallback;
 }
 
 function markingInterfaces(uci, config) {
@@ -168,7 +185,7 @@ function markingInterfaces(uci, config) {
         if (!tcDevice(device))
             return;
         const kind = tcDeviceType(device);
-        const allowed = role == 'wan' ? (!kind || kind == '1' || kind == '512' || kind == '65534') : (!kind || kind == '1');
+        const allowed = role == 'wan' ? (!kind || kind == '1' || kind == '512' || kind == '519' || kind == '65534') : (!kind || kind == '1');
         if (allowed)
             groups[role][device] ??= describe(device, network);
     };
@@ -225,7 +242,7 @@ function markingInterfaces(uci, config) {
         const kind = tcDeviceType(device);
         if (kind == '1')
             push(unassigned, describe(device, ''));
-        else if (kind == '512' || kind == '65534')
+        else if (kind == '512' || kind == '519' || kind == '65534')
             groups.wan[device] = describe(device, '');
     }
     return { lan: map(keys(groups.lan), key => groups.lan[key]), wan: map(keys(groups.wan), key => groups.wan[key]), unassigned };
@@ -296,9 +313,8 @@ function componentVersions() {
 }
 
 const nativeStatus = '/var/run/fpe-native/enforcement.json';
-const legacyStatus = '/var/run/fpe-enforcement.json';
 function statusPath() {
-    return fs.lstat(nativeStatus) || !fs.lstat(legacyStatus) ? nativeStatus : legacyStatus;
+    return nativeStatus;
 }
 
 function isDemandDrivenStatus(status) {
@@ -398,9 +414,9 @@ function readMetrics() {
 
 const nativeDefaults = {
     dpi_source: 'native', native_capture: '', native_capture_side: 'lan',
-    native_conntrack_mode: '', early_marking: '0', strict_wash: '0', dscp_mirror: '1', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
+    native_conntrack_mode: 'standard', early_marking: '0', strict_wash: '0', dscp_mirror: '1', native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
     native_worker_cpus: '', native_writer_cpus: '',
-    native_flow_query: '0', native_evidence: '0', native_recent_flows: '256', native_recent_ttl: '300', live_source: 'native'
+    native_flow_query: '1', native_evidence: '0', native_recent_flows: '256', native_recent_ttl: '300', live_source: 'native'
 };
 const nativeSocket = '/var/run/fpe-native/flows.sock';
 const runtimeLock = '/var/run/fpe-runtime-settings.lock';
@@ -458,7 +474,7 @@ function runtimeSettings(uci, state, backend) {
         early_rules: tc?.early_rules ?? null
     } : null;
     const running_source = !state.running ? 'stopped' :
-        !metrics.available ? 'unknown' : effective ? 'native' : 'legacy';
+        !metrics.available ? 'unknown' : effective ? 'native' : 'unknown';
     return { configured, supported, single, parallel, evidence_supported, backend,
         profile, profile_state: nativeProfileReadback(profile, single),
         running_source, ...conntrackSettings(),
@@ -472,9 +488,9 @@ function systemReadiness(uci) {
     let flow_offloading = false;
     let flow_offloading_hw = false;
     uci.foreach('firewall', 'defaults', s => {
-        if (s.flow_offloading == '1')
+        if (uciBool(s.flow_offloading, false))
             flow_offloading = true;
-        if (s.flow_offloading_hw == '1')
+        if (uciBool(s.flow_offloading_hw, false))
             flow_offloading_hw = true;
     });
     const q = queueStats();
@@ -527,10 +543,165 @@ function numberInRange(value, min, max) {
     return type(value) == 'string' && match(value, /^[0-9]{1,5}$/) && int(value, 10) >= min && int(value, 10) <= max;
 }
 
-function runtimeReady(source, oldPid, query) {
+const earlyFallbackReasons = [
+    'unsupported_topology', 'missing_capability', 'compile_failed',
+    'no_eligible_rules', 'load_failed', 'publication_failed'
+];
+
+function canonicalCpuList(value) {
+    const s = trim(value ?? '');
+    if (s == '' || s == 'inherit')
+        return null;
+    const seen = {};
+    const cpus = [];
+    for (let token in split(s, ',')) {
+        const part = trim(token);
+        const m = match(part, /^([0-9]+)(-([0-9]+))?$/);
+        if (!m)
+            return s;
+        const first = int(m[1], 10);
+        const last = m[3] != null ? int(m[3], 10) : first;
+        if (last < first)
+            return s;
+        for (let cpu = first; cpu <= last; cpu++) {
+            const key = '' + cpu;
+            if (!seen[key]) {
+                seen[key] = true;
+                push(cpus, cpu);
+            }
+        }
+    }
+    if (!length(cpus))
+        return null;
+    sort(cpus, (a, b) => a - b);
+    const out = [];
+    let i = 0;
+    while (i < length(cpus)) {
+        const first = cpus[i];
+        let last = first;
+        while (i + 1 < length(cpus) && cpus[i + 1] == last + 1) {
+            i++;
+            last = cpus[i];
+        }
+        push(out, last > first ? (first + '-' + last) : ('' + first));
+        i++;
+    }
+    return join(',', out);
+}
+
+function expectedRuntimeState(uci) {
+    const limits = init('fpe', 'limits_supported');
+    const workers = int(uci.get('fpe', 'main', 'native_workers') ?? '1', 10);
+    const strict_wash = uciBool(uci.get('fpe', 'main', 'strict_wash'), false);
+    const dscp_mirror = uciBool(uci.get('fpe', 'main', 'dscp_mirror'), true) && !strict_wash;
+    const rb = uci.get('fpe', 'main', 'native_ring_blocks') ?? '';
+    const retention = uciBool(uci.get('fpe', 'main', 'retention'), defaults.fpe.retention == '1');
+    const writer_cpus = canonicalCpuList(uci.get('fpe', 'main', 'native_writer_cpus'));
+    const rawWorkerCpus = uci.get('fpe', 'main', 'native_worker_cpus') ?? '';
+    const worker_cpus = [];
+    if (workers == 1) {
+        push(worker_cpus, writer_cpus);
+    } else if (rawWorkerCpus == '') {
+        for (let i = 0; i < workers; i++)
+            push(worker_cpus, null);
+    } else {
+        for (let part in split(rawWorkerCpus, ';'))
+            push(worker_cpus, canonicalCpuList(part));
+    }
+    return {
+        workers,
+        flow_limit: limits ? int(uci.get('fpe', 'main', 'flow_limit') ?? defaults.fpe.flow_limit, 10) : null,
+        mark_ttl: limits ? int(uci.get('fpe', 'main', 'mark_ttl') ?? defaults.fpe.mark_ttl, 10) : null,
+        conntrack_mode: uci.get('fpe', 'main', 'native_conntrack_mode') || 'standard',
+        early_marking: uciBool(uci.get('fpe', 'main', 'early_marking'), false) ? '1' : '0',
+        strict_wash,
+        dscp_mirror,
+        ring_blocks: workers > 1 ? (rb == '' ? 16 : int(rb, 10)) : null,
+        ring_retire_ms: workers > 1 ? int(effectiveRingRetireMs(uci.get('fpe', 'main', 'native_ring_retire_ms')), 10) : null,
+        query: uciBool(uci.get('fpe', 'main', 'native_flow_query'), true),
+        writer_cpus,
+        worker_cpus,
+        capture_interface: uci.get('fpe', 'main', 'native_capture') || null,
+        capture_side: uci.get('fpe', 'main', 'native_capture_side') || 'lan',
+        wan: uci.get('fpe', 'main', 'wan') || null,
+        zone: int(uci.get('fpe', 'main', 'zone') ?? defaults.fpe.zone, 10),
+        retention,
+        retention_seconds: int(uci.get('fpe', 'main', 'retention_seconds') ?? defaults.fpe.retention_seconds, 10)
+    };
+}
+
+function runtimeMatchesExpected(status, expected) {
+    if (!expected)
+        return true;
+    const nr = status.native_runtime;
+    const tc = status.tc_bpf;
+    if (type(nr) != 'object' || type(tc) != 'object')
+        return false;
+    const app = nr.applied;
+    if (type(app) != 'object')
+        return false;
+    if (nr.effective_workers !== expected.workers)
+        return false;
+    const ctMode = nr.conntrack_effective_mode ?? nr.conntrack_mode;
+    if (ctMode !== expected.conntrack_mode)
+        return false;
+    const markMode = tc.marking_mode ?? nr.marking_mode;
+    if (expected.early_marking == '0') {
+        if (markMode !== 'stock' || tc.early_reason !== 'disabled')
+            return false;
+    } else if (!((markMode === 'early' && tc.early_reason == null) ||
+                 (markMode === 'stock' && index(earlyFallbackReasons, tc.early_reason) >= 0))) {
+        return false;
+    }
+    if ((tc.strict_wash ?? app.strict_wash) !== expected.strict_wash)
+        return false;
+    if ((tc.dscp_mirror ?? app.dscp_mirror) !== expected.dscp_mirror)
+        return false;
+    if (expected.flow_limit != null && (status.limit ?? nr.flow_slots) !== expected.flow_limit)
+        return false;
+    if (expected.workers > 1) {
+        if (nr.ring_blocks !== expected.ring_blocks)
+            return false;
+        if (nr.ring_retire_ms !== expected.ring_retire_ms)
+            return false;
+    }
+    if (nr.query_enabled !== expected.query)
+        return false;
+    if (type(nr.writer) != 'object' || !('configured_cpus' in nr.writer) ||
+        nr.writer.configured_cpus !== expected.writer_cpus)
+        return false;
+    if (type(nr.owners) != 'array' || length(nr.owners) != expected.workers)
+        return false;
+    for (let i = 0; i < expected.workers; i++) {
+        const owner = nr.owners[i];
+        if (type(owner) != 'object' || !('configured_cpus' in owner) ||
+            owner.configured_cpus !== expected.worker_cpus[i])
+            return false;
+    }
+    if (expected.capture_interface && app.capture_interface !== expected.capture_interface)
+        return false;
+    if (expected.capture_side && app.capture_side !== expected.capture_side)
+        return false;
+    if (expected.wan && app.wan_interface !== expected.wan)
+        return false;
+    if (app.conntrack_zone !== expected.zone)
+        return false;
+    if (expected.mark_ttl != null && app.mark_ttl_seconds !== expected.mark_ttl)
+        return false;
+    if (app.strict_wash !== expected.strict_wash || app.dscp_mirror !== expected.dscp_mirror)
+        return false;
+    if (app.retention_default !== expected.retention)
+        return false;
+    if (expected.retention && app.retention_seconds !== expected.retention_seconds)
+        return false;
+    return true;
+}
+
+function runtimeReady(source, oldPid, query, expected) {
     for (let attempt = 0; attempt < 50; attempt++) {
         const status = readStatus().status;
         if (status?.pid && status.pid != oldPid && !!status.native_runtime == (source == 'native') &&
+            (source != 'native' || runtimeMatchesExpected(status, expected)) &&
             (!query || fs.stat(nativeSocket)?.type == 'socket') && init('fpe', 'running'))
             return true;
         sleep(100);
@@ -538,12 +709,44 @@ function runtimeReady(source, oldPid, query) {
     return false;
 }
 
+function runtimeStopped() {
+    for (let attempt = 0; attempt < 50; attempt++) {
+        if (!init('fpe', 'running'))
+            return true;
+        sleep(100);
+    }
+    return false;
+}
+
+function withRuntimeLock(fn, failMessage) {
+    const existing = fs.lstat(runtimeLock);
+    if (existing?.type == 'directory')
+        fs.rmdir(runtimeLock);
+    else if (existing && existing.type != 'file')
+        return { error: 'Unsafe FPE settings lock file.' };
+    const lockFile = fs.open(runtimeLock, 'a', 0600);
+    if (!lockFile)
+        return { error: 'Could not open FPE settings lock.' };
+    if (!lockFile.lock('xn')) {
+        lockFile.close();
+        return { error: 'Another FPE settings change is in progress. Try again shortly.' };
+    }
+    let result;
+    try {
+        result = fn();
+    } catch (e) {
+        result = { error: failMessage };
+    }
+    lockFile.close();
+    return result;
+}
+
 function applyRuntimeCandidate(values) {
     const uci = cursor(), previous = {}, changes = {};
     for (let key, value in values) {
         const saved = uci.get('fpe', 'main', key);
         // The capture side must be explicit in UCI. The Settings default is only a suggested selection.
-        const fallback = key == 'native_capture_side' ? null : nativeDefaults[key];
+        const fallback = key == 'native_capture_side' ? null : (nativeDefaults[key] ?? defaults.fpe[key]);
         const same = key == 'native_ring_retire_ms' ?
             effectiveRingRetireMs(saved) == effectiveRingRetireMs(value) :
             sprintf('%J', saved ?? fallback) == sprintf('%J', value);
@@ -552,23 +755,24 @@ function applyRuntimeCandidate(values) {
             changes[key] = value;
         }
     }
+    const active = init('fpe', 'running');
     if (!length(keys(changes)))
-        return { ok: true, unchanged: true };
+        return { ok: true, unchanged: true, saved: false, applied: false, running: active };
     const previousSource = uci.get('fpe', 'main', 'dpi_source') ?? 'native';
     const source = changes.dpi_source ?? previousSource;
     if (source != 'native')
-        return { error: 'Distributor DPI mode has been retired. Native libnDPI is required.' };
-    const active = init('fpe', 'running');
-    const enabled = (changes.enabled ?? uci.get('fpe', 'main', 'enabled')) == '1';
-    const previousQuery = uci.get('fpe', 'main', 'native_flow_query') == '1';
-    const query = (changes.native_flow_query ?? (previousQuery ? '1' : '0')) == '1';
+        return { error: 'Distributor DPI mode has been retired. Native libnDPI is required.', saved: false, applied: false, rolled_back: false, running: active };
+    const enabled = uciBool(changes.enabled ?? uci.get('fpe', 'main', 'enabled'), false);
+    const previousQuery = uciBool(uci.get('fpe', 'main', 'native_flow_query'), true);
+    const query = uciBool(changes.native_flow_query ?? (previousQuery ? '1' : '0'), true);
 
     const runtimeChanges = filter(keys(changes), key => key != 'live_source');
     if (length(runtimeChanges) && changes.enabled != '0') {
         const overrides = map(filter(runtimeChanges, key => key != 'enabled'), key =>
             key + '=' + (type(changes[key]) == 'array' ? join(' ', changes[key]) : changes[key]));
         if (!run(['/etc/init.d/fpe', 'check_runtime', ...overrides]))
-            return { error: 'FPE preflight rejected these settings. Check the capture interface, policy, marking interfaces and CPU or ring settings.' };
+            return { error: 'FPE preflight rejected these settings. Check the capture interface, policy, marking interfaces and CPU or ring settings.',
+                saved: false, applied: false, rolled_back: false, running: active };
     }
 
     const oldPid = readStatus().status?.pid;
@@ -580,36 +784,35 @@ function applyRuntimeCandidate(values) {
         return config.commit('fpe');
     };
     if (!write(uci, changes))
-        return { error: 'Could not commit FPE settings.' };
+        return { error: 'Could not commit FPE settings.', saved: false, applied: false, rolled_back: false, running: active };
     if (!active || !length(runtimeChanges))
-        return { ok: true };
+        return { ok: true, saved: true, applied: false, running: active };
+    const expected = enabled && source == 'native' ? expectedRuntimeState(cursor()) : null;
     const applied = init('fpe', enabled ? 'reload' : 'stop') &&
-        (enabled ? runtimeReady(source, oldPid, source == 'native' && query) : !init('fpe', 'running'));
+        (enabled ? runtimeReady(source, oldPid, source == 'native' && query, expected) : runtimeStopped());
     if (applied)
-        return { ok: true };
+        return { ok: true, saved: true, applied: true, running: enabled };
 
     const rollbackPid = readStatus().status?.pid ?? oldPid;
     if (!write(cursor(), previous))
-        return { error: 'FPE did not activate. Restoring the previous settings failed. Check the FPE configuration and system log.' };
+        return { error: 'FPE did not activate. Restoring the previous settings failed. Check the FPE configuration and system log.',
+            saved: true, applied: false, rolled_back: false, running: init('fpe', 'running') };
+    const restoredExpected = previousSource == 'native' ? expectedRuntimeState(cursor()) : null;
     if (!init('fpe', 'restart') ||
-        !runtimeReady(previousSource, rollbackPid, previousSource == 'native' && previousQuery))
-        return { error: 'Previous FPE settings were restored, but the service could not be verified. Check the system log before starting FPE.' };
-    return { error: 'FPE did not activate with these settings. The previous settings and running service were restored.' };
+        !runtimeReady(previousSource, rollbackPid, previousSource == 'native' && previousQuery, restoredExpected))
+        return { error: 'Previous FPE settings were restored, but the service could not be verified. Check the system log before starting FPE.',
+            saved: false, applied: false, rolled_back: true, running: false };
+    return { error: 'FPE did not activate with these settings. The previous settings and running service were restored.',
+        saved: false, applied: false, rolled_back: true, running: true };
 }
 
 function applyRuntimeSettings(values) {
     if (!init('fpe', 'native_runtime_supported'))
         return { error: 'Install the FPE runtime settings adapter first.' };
-    if (!fs.mkdir(runtimeLock, 0700))
-        return { error: 'Another FPE settings change is in progress. Try again shortly.' };
-    let result;
-    try {
-        result = applyRuntimeCandidate(values);
-    } catch (e) {
-        result = { error: 'FPE could not finish the settings update. Check the configuration and system log.' };
-    }
-    fs.rmdir(runtimeLock);
-    return result;
+    return withRuntimeLock(
+        () => applyRuntimeCandidate(values),
+        'FPE could not finish the settings update. Check the configuration and system log.'
+    );
 }
 
 function validCpuList(value, allowSemicolon, maxLen) {
@@ -662,9 +865,9 @@ function saveNativeRuntime(v) {
                 caps.conntrack_timestamp_state, caps.conntrack_acct_state) };
     }
     if (v.native_workers == '1') {
-        delete v.native_ring_blocks;
-        delete v.native_ring_retire_ms;
-        delete v.native_worker_cpus;
+        v.native_ring_blocks = null;
+        v.native_ring_retire_ms = null;
+        v.native_worker_cpus = null;
     } else if (!init('fpe', 'native_parallel_supported') ||
         (v.native_ring_blocks != '' && !numberInRange(v.native_ring_blocks, 1, 256)) ||
         (v.native_ring_retire_ms != null && v.native_ring_retire_ms != '' && !numberInRange(v.native_ring_retire_ms, 2, 20)) ||
@@ -717,8 +920,8 @@ function applyNativeProfileCandidate(v) {
 
     const active = init('fpe', 'running');
     const source = uci.get('fpe', 'main', 'dpi_source') ?? 'native';
-    const enabled = uci.get('fpe', 'main', 'enabled') == '1';
-    const query = uci.get('fpe', 'main', 'native_flow_query') == '1';
+    const enabled = uciBool(uci.get('fpe', 'main', 'enabled'), false);
+    const query = uciBool(uci.get('fpe', 'main', 'native_flow_query'), true);
     if (source == 'native' && enabled) {
         const candidatePath = next.empty ? '' : pending;
         if (!run(['/etc/init.d/fpe', 'check_runtime', 'native_profile=' + candidatePath])) {
@@ -756,9 +959,8 @@ function applyNativeProfileCandidate(v) {
     const liveMetrics = readStatus();
     if (!liveMetrics.available || !liveMetrics.status?.native_runtime) {
         fs.unlink(backup);
-        return { ok: true, reload_skipped: true, warning: !liveMetrics.available ?
-            'Native profile saved, but the running FPE source could not be verified from fresh status. Reload FPE manually to apply.' :
-            'Native profile saved, but FPE is currently running the distributor source. Reload FPE manually when ready to switch to native.' };
+        return { ok: true, reload_skipped: true, warning:
+            'Native profile saved, but the running FPE source could not be verified from fresh status. Reload FPE manually to apply.' };
     }
     const oldPid = liveMetrics.status?.pid;
     if (init('fpe', 'reload') && runtimeReady('native', oldPid, query)) {
@@ -781,20 +983,102 @@ function applyNativeProfileCandidate(v) {
 function saveNativeProfile(v) {
     if (!init('fpe', 'native_runtime_supported'))
         return { error: 'Install the FPE runtime settings adapter first.' };
-    if (!fs.mkdir(runtimeLock, 0700))
-        return { error: 'Another FPE settings change is in progress. Try again shortly.' };
-    let reply;
-    try {
-        reply = applyNativeProfileCandidate(v);
-    } catch (e) {
-        reply = { error: 'FPE could not finish updating the native profile. Check the configuration and system log.' };
+    return withRuntimeLock(
+        () => applyNativeProfileCandidate(v),
+        'FPE could not finish updating the native profile. Check the configuration and system log.'
+    );
+}
+
+const hardwarePresetKeys = [
+    'flow_limit', 'native_workers', 'native_ring_blocks', 'native_ring_retire_ms',
+    'native_conntrack_mode', 'early_marking', 'native_worker_cpus'
+];
+
+function saveHardwarePreset(v) {
+    if (type(v) != 'object' || !length(keys(v)) ||
+        length(filter(keys(v), key => index(hardwarePresetKeys, key) < 0)))
+        return { error: 'Hardware presets may only change hardware tuning settings.' };
+    const uci = cursor();
+    const backend = uci.get('fpe', 'main', 'backend') ?? 'tc-bpf';
+    if (backend != 'tc-bpf' || !init('fpe', 'native_single_supported'))
+        return { error: 'Native DPI requires TC BPF enforcement and an installed FPE build with native capture.' };
+    const candidate = {};
+    if ('flow_limit' in v) {
+        if (!init('fpe', 'limits_supported'))
+            return { error: 'This FPE build does not support configuring flow_limit.' };
+        if (!numberInRange(v.flow_limit, 1, 65536))
+            return { error: 'Setting out of range: flow_limit' };
+        candidate.flow_limit = sprintf('%d', int(v.flow_limit, 10));
     }
-    fs.rmdir(runtimeLock);
-    return reply;
+    const effectiveWorkers = ('native_workers' in v) ? v.native_workers : (uci.get('fpe', 'main', 'native_workers') ?? '1');
+    if (type(effectiveWorkers) != 'string' || !match(effectiveWorkers, /^[1-8]$/))
+        return { error: 'Invalid worker count for hardware preset.' };
+    if ('native_workers' in v)
+        candidate.native_workers = effectiveWorkers;
+    const workerCount = int(effectiveWorkers, 10);
+    const effectiveFlowLimit = int(candidate.flow_limit ?? (uci.get('fpe', 'main', 'flow_limit') ?? defaults.fpe.flow_limit), 10);
+    if (effectiveFlowLimit < workerCount)
+        return { error: 'flow_limit must be greater than or equal to native_workers.' };
+
+    if ('native_conntrack_mode' in v) {
+        if (type(v.native_conntrack_mode) != 'string' || index(['', 'standard', 'timestamp'], v.native_conntrack_mode) < 0)
+            return { error: 'Invalid conntrack mode for hardware preset.' };
+        if (v.native_conntrack_mode == 'timestamp') {
+            const caps = conntrackSettings();
+            if (!caps.timestamp_supported)
+                return { error: sprintf('Timestamp conntrack mode requires both settings enabled (timestamp=%s, accounting=%s). Select Standard for stock kernels.',
+                    caps.conntrack_timestamp_state, caps.conntrack_acct_state) };
+        }
+        candidate.native_conntrack_mode = v.native_conntrack_mode;
+    }
+    if ('early_marking' in v) {
+        if (type(v.early_marking) != 'string' || index(['0', '1'], v.early_marking) < 0)
+            return { error: 'Invalid early marking setting for hardware preset.' };
+        candidate.early_marking = v.early_marking;
+    }
+
+    const savedWorkerCpus = uci.get('fpe', 'main', 'native_worker_cpus') ?? '';
+    const hasWorkerCpuArg = ('native_worker_cpus' in v);
+    if (hasWorkerCpuArg) {
+        if (!validCpuList(v.native_worker_cpus, true, 4096))
+            return { error: 'Invalid worker CPU list for hardware preset.' };
+        if (workerCount == 1 && v.native_worker_cpus != '')
+            return { error: 'Worker CPU pinning cannot be set when native_workers is 1.' };
+        if (workerCount > 1 && v.native_worker_cpus != '' && length(split(v.native_worker_cpus, ';')) != workerCount)
+            return { error: 'Saved worker CPU affinity does not match the selected worker count. Confirm clearing or updating worker CPUs first.' };
+        candidate.native_worker_cpus = v.native_worker_cpus;
+    } else if (savedWorkerCpus != '' && (workerCount == 1 || length(split(savedWorkerCpus, ';')) != workerCount)) {
+        return { error: 'Saved worker CPU affinity does not match the selected worker count. Confirm clearing or updating worker CPUs first.' };
+    }
+
+    if (workerCount == 1) {
+        if ('native_ring_blocks' in v && v.native_ring_blocks != '')
+            return { error: 'Capture ring blocks apply only when native_workers is 2–8.' };
+        if ('native_ring_retire_ms' in v && v.native_ring_retire_ms != '')
+            return { error: 'Capture ring retirement timeout applies only when native_workers is 2–8.' };
+    } else {
+        if (!init('fpe', 'native_parallel_supported'))
+            return { error: 'Parallel DPI requires an installed fanout selector.' };
+        if ('native_ring_blocks' in v) {
+            if (v.native_ring_blocks != '' && (!numberInRange(v.native_ring_blocks, 1, 256) || int(v.native_ring_blocks, 10) < workerCount))
+                return { error: 'Capture ring blocks must be between worker count and 256.' };
+            candidate.native_ring_blocks = v.native_ring_blocks == '' ? '' : sprintf('%d', int(v.native_ring_blocks, 10));
+        }
+        if ('native_ring_retire_ms' in v) {
+            if (v.native_ring_retire_ms != '' && !numberInRange(v.native_ring_retire_ms, 2, 20))
+                return { error: 'Capture ring retirement timeout must be between 2 and 20 ms.' };
+            candidate.native_ring_retire_ms = v.native_ring_retire_ms == '' ? '' : sprintf('%d', int(v.native_ring_retire_ms, 10));
+        }
+    }
+    if (!length(keys(candidate)))
+        return { ok: true, unchanged: true, saved: false, applied: false, running: init('fpe', 'running') };
+    return applyRuntimeSettings(candidate);
 }
 
 function saveSettings(args) {
     const name = args.component, v = args.values;
+    if (name == 'hardware-preset')
+        return saveHardwarePreset(v);
     if (name == 'native-runtime')
         return saveNativeRuntime(v);
     if (name == 'native-profile')
@@ -948,7 +1232,7 @@ function fpedConfirmedStopped() {
 
 function nativeEvidenceCapability() {
     const supported = init('fpe', 'native_evidence_supported');
-    const configured_enabled = (cursor().get('fpe', 'main', 'native_evidence') ?? '0') == '1';
+    const configured_enabled = uciBool(cursor().get('fpe', 'main', 'native_evidence'), false);
     const running = init('fpe', 'running');
     const metrics = running ? readStatus() : { available: false };
     const effective_enabled = !!(metrics.available && metrics.status?.native_runtime?.evidence_enabled === true);
@@ -961,24 +1245,20 @@ function evidenceStatus() {
     const now = clock(true)[0];
     const cap = nativeEvidenceCapability();
     const nativeState = nativeEvidence.status(now, cap);
-    const legacyState = legacyEvidence.status(now);
-    return { ...nativeState, ...cap, legacy: legacyState };
+    return { ...nativeState, ...cap, legacy: { state: 'idle' } };
 }
 
 function controlEvidence(args) {
     const now = clock(true)[0];
-    if (args.source == 'legacy') {
-        if (args.action != 'delete')
-            return { error: 'Legacy evidence captures are read-only; only download and delete are supported.' };
-        return legacyEvidence.command(args, now);
-    }
+    if (args.source == 'legacy')
+        return { error: 'Legacy evidence captures have been retired.' };
     const cap = nativeEvidenceCapability();
     return nativeEvidence.command(args, now, cap);
 }
 
 function chunkEvidence(args) {
     if (args.source == 'legacy')
-        return legacyEvidence.chunk(args, clock(true)[0]);
+        return { error: 'Legacy evidence captures have been retired.' };
     return nativeEvidence.chunk(args);
 }
 

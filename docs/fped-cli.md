@@ -44,7 +44,8 @@ fped --check-native \
 Single-worker example (works on stock kernels):
 
 ```sh
-FPE_STATUS_FILE=/run/fpe/status.json \
+FPE_STATUS_FILE=/run/fpe-native/enforcement.json \
+FPE_RESTART_STATE=/run/fpe-native/restart.state \
 fped \
   --user fpe \
   --policy /etc/fpe/policy.json \
@@ -53,17 +54,20 @@ fped \
   --native-conntrack-mode standard \
   --wan-interface eth0 \
   --conntrack-zone 0 \
+  --tc-dscp-mirror \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
-  --native-flow-socket /run/fpe/flows.sock \
+  --native-flow-socket /run/fpe-native/flows.sock \
   --native-recent-flows 256 \
   --native-recent-ttl 300
 ```
 
+> **Note on `--user fpe` runtime directory:** On fresh startup with `--user`, `fped` requires a private (`0700`) runtime directory named `fpe-native` (for example `/run/fpe-native`) so it can safely transfer directory ownership from `root` to the unprivileged `fpe` account.
+
 Multi-worker parallel capture example (2–8 workers with eBPF fanout and CPU pinning):
 
 ```sh
-FPE_STATUS_FILE=/run/fpe/status.json \
-FPE_RESTART_STATE=/run/fpe/restart.state \
+FPE_STATUS_FILE=/run/fpe-native/enforcement.json \
+FPE_RESTART_STATE=/run/fpe-native/restart.state \
 fped \
   --user fpe \
   --policy /etc/fpe/policy.json \
@@ -71,6 +75,8 @@ fped \
   --native-capture-side lan \
   --native-conntrack-mode timestamp \
   --wan-interface eth0 \
+  --tc-upload-interface br-lan \
+  --tc-wan-interface eth0 \
   --conntrack-zone 0 \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
   --tc-early-object /usr/lib/bpf/mark_ct.bpf.o \
@@ -80,8 +86,13 @@ fped \
   --native-ring-retire-ms 8 \
   --native-worker-cpus '2;3' \
   --native-writer-cpus '1' \
-  --native-flow-socket /run/fpe/flows.sock
+  --native-flow-socket /run/fpe-native/flows.sock
 ```
+
+> **Note on enhanced reply marking:** `--tc-early-object` requires an explicit `--tc-upload-interface` and `--tc-wan-interface` ingress pair (in addition to kernel BTF and `kallsyms` and at least one eligible unshadowed static/header rule). Verify the effective mode and any fallback reason with:
+> ```sh
+> kill -USR1 "$(pidof fped)" && sleep 0.3 && jq '.tc_bpf | {marking_mode, early_rules, early_reason}' /run/fpe-native/enforcement.json
+> ```
 
 ---
 
@@ -113,7 +124,7 @@ fped \
 
 | Option | Short | Description |
 | --- | --- | --- |
-| `--tc-upload-interface NAME` | `-U` | Attach upload-side TC BPF ingress hook on `NAME`. May be repeated for multi-LAN setups (cannot be combined with `--tc-download-interface` when using explicit multi-hook mode). Defaults to `--native-capture` when capturing on `lan`. |
+| `--tc-upload-interface NAME` | `-U` | Attach upload-side TC BPF ingress hook on `NAME`. May be repeated for multi-LAN setups (cannot be combined with `--tc-download-interface` when using explicit multi-hook mode). When omitted, `fped` uses legacy single-hook mode attaching upload on `--wan-interface` **egress** (and download on `--wan-interface` ingress, or `--tc-download-interface` egress if set). |
 | `--tc-wan-interface NAME` | `-J` | Attach download-side TC BPF ingress hook on `NAME` (supports Ethernet, `ARPHRD_PPP` / PPPoE, and `ARPHRD_NONE` / WireGuard/TUN L3 devices). May be repeated for multi-WAN setups; requires at least one `--tc-upload-interface` and cannot be combined with `--tc-download-interface`. Missing secondary WAN interfaces hot-attach automatically when they appear. |
 | `--tc-download-interface NAME` | `-I` | Alternate single download-side TC BPF interface (cannot equal `--wan-interface` or `--tc-upload-interface`). |
 | `--tc-strict-wash` | — | Clear non-zero DSCP to `CS0` (preserving ECN bits) on supported IPv4/IPv6 TCP/UDP packets that have no active or unexpired FPE decision. Active `Observe` rules exempt traffic, and `Mark` rules still honor their `preserve` mask. Off by default. Overrides `--tc-dscp-mirror`. Leave SQM/CAKE wash off when using FPE marks. |
@@ -148,7 +159,7 @@ fped \
 
 | Variable | Description |
 | --- | --- |
-| `FPE_STATUS_FILE` | Path where `fped` atomically writes JSON runtime status (e.g. `/run/fpe/status.json`). Written once on startup (`detailed: false`) and refreshed with full worker/TC/query telemetry (`detailed: true`) on `SIGUSR1`. Removed on clean exit. |
+| `FPE_STATUS_FILE` | Path where `fped` atomically writes JSON runtime status (e.g. `/run/fpe-native/enforcement.json`). Written once on startup (`detailed: false`) and refreshed with full worker/TC/query telemetry (`detailed: true`) on `SIGUSR1`. Removed on clean exit. |
 | `FPE_RESTART_STATE` | Path in a private directory (`0700`) used to save and restore eligible confirmed TC BPF decisions across a clean `SIGTERM`/`SIGINT` restart (requires `timestamp` conntrack mode and matching config signature). |
 | `FPE_RETENTION` | Set to `0` to disable global default follow-up DSCP inheritance (default enabled unless overridden per rule). |
 | `FPE_RETENTION_SECONDS` | Global default follow-up DSCP inheritance window in seconds (`1..3600`, default `15`) when `FPE_RETENTION` is enabled. |
@@ -280,7 +291,7 @@ Each entry in `options` requires string `name` and `value`, with an optional str
 ```sh
 kill -USR1 "$(pidof fped)"
 sleep 0.3
-jq . /run/fpe/status.json
+jq . /run/fpe-native/enforcement.json
 ```
 
 Key fields include `active`, `peak`, `limit`, `installs`, `conntrack_misses`, `write_errors`, `native_runtime` (conntrack mode, marking mode, applied policy/profile IDs), `native_health` (ring received/drops, query stats), and `tc_bpf` (attached hooks, per-direction hits, early marks, washed-to-CS0 counts).
@@ -300,7 +311,7 @@ Quick one-liner with Python 3:
 python3 - << 'EOF'
 import socket
 s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-s.connect("/run/fpe/flows.sock")
+s.connect("/run/fpe-native/flows.sock")
 s.send(b"list")
 print(s.recv(65536).decode())
 EOF
@@ -308,9 +319,9 @@ EOF
 
 ---
 
-## 8. Example `systemd` Service Unit
+## 8. Shipped `systemd` Service Unit
 
-Create a dedicated unprivileged user (`useradd --system --no-create-home --shell /usr/sbin/nologin fpe`) and save `/etc/systemd/system/fped.service`:
+Create a dedicated unprivileged user (`useradd --system --no-create-home --shell /usr/sbin/nologin fpe`). Linux packages install `/etc/systemd/system/fped.service` (or `/usr/lib/systemd/system/fped.service`) and optional environment overrides in `/etc/default/fped`:
 
 ```ini
 [Unit]
@@ -320,28 +331,39 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-RuntimeDirectory=fpe
+RuntimeDirectory=fpe-native
 RuntimeDirectoryMode=0700
-Environment=FPE_STATUS_FILE=/run/fpe/status.json
-Environment=FPE_RESTART_STATE=/run/fpe/restart.state
+RuntimeDirectoryPreserve=restart
+Environment=FPE_STATUS_FILE=/run/fpe-native/enforcement.json
+Environment=FPE_RESTART_STATE=/run/fpe-native/restart.state
+Environment=FPE_CAPTURE_IFACE=br-lan
+Environment=FPE_CAPTURE_SIDE=lan
+Environment=FPE_CONNTRACK_MODE=standard
+Environment=FPE_WAN_IFACE=eth0
+Environment=FPE_CONNTRACK_ZONE=0
+EnvironmentFile=-/etc/default/fped
 ExecStartPre=/usr/sbin/fped --check-native \
+  --user fpe \
   --policy /etc/fpe/policy.json \
-  --native-capture br-lan \
-  --native-capture-side lan \
-  --native-conntrack-mode standard \
-  --wan-interface eth0 \
-  --conntrack-zone 0 \
-  --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o
+  --native-capture ${FPE_CAPTURE_IFACE} \
+  --native-capture-side ${FPE_CAPTURE_SIDE} \
+  --native-conntrack-mode ${FPE_CONNTRACK_MODE} \
+  --wan-interface ${FPE_WAN_IFACE} \
+  --conntrack-zone ${FPE_CONNTRACK_ZONE} \
+  --tc-dscp-mirror \
+  --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
+  --native-flow-socket /run/fpe-native/flows.sock
 ExecStart=/usr/sbin/fped \
   --user fpe \
   --policy /etc/fpe/policy.json \
-  --native-capture br-lan \
-  --native-capture-side lan \
-  --native-conntrack-mode standard \
-  --wan-interface eth0 \
-  --conntrack-zone 0 \
+  --native-capture ${FPE_CAPTURE_IFACE} \
+  --native-capture-side ${FPE_CAPTURE_SIDE} \
+  --native-conntrack-mode ${FPE_CONNTRACK_MODE} \
+  --wan-interface ${FPE_WAN_IFACE} \
+  --conntrack-zone ${FPE_CONNTRACK_ZONE} \
+  --tc-dscp-mirror \
   --tc-bpf-object /usr/lib/bpf/fpe-mark.bpf.o \
-  --native-flow-socket /run/fpe/flows.sock \
+  --native-flow-socket /run/fpe-native/flows.sock \
   --native-recent-flows 256
 Restart=on-failure
 RestartSec=3
@@ -349,6 +371,8 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 ```
+
+> **Hook note:** Because the default unit omits `--tc-upload-interface`, `fped` attaches upload on `${FPE_WAN_IFACE}` egress and download on `${FPE_WAN_IFACE}` ingress. Add `--tc-upload-interface` and `--tc-wan-interface` via `systemctl edit fped` if you want LAN/WAN ingress hooks and `--tc-early-object` enhanced early marking.
 
 Enable and start:
 
@@ -383,7 +407,7 @@ fpe-web \
   --flow-socket /run/fpe-native/flows.sock \
   --status-file /run/fpe-native/enforcement.json \
   --policy /etc/fpe/policy.json \
-  --reload-cmd "systemctl reload-or-restart fped"
+  --reload-cmd "systemctl restart fped.service"
 ```
 
 To expose `fpe-web` on a LAN interface, authentication is mandatory (either `--auth-file` with `username=`/`password=` or `token=`, or `FPE_WEB_AUTH_USER`/`FPE_WEB_AUTH_PASS` / `FPE_WEB_TOKEN` environment variables), and TLS (`--tls-cert` / `--tls-key`) is recommended:
@@ -397,4 +421,4 @@ fpe-web \
   --policy /etc/fpe/policy.json
 ```
 
-A hardened `systemd` unit is installed at `/etc/systemd/system/fpe-web.service` (customize via `systemctl edit fpe-web`).
+A hardened `systemd` unit is installed at `/etc/systemd/system/fpe-web.service` running as `User=fpe` / `Group=fpe` with `NoNewPrivileges=yes`, paired with the non-setuid polkit rule `/usr/share/polkit-1/rules.d/50-fpe-web.rules` allowing only user `fpe` to run `restart` / `reload-or-restart` on `fped.service` (customize via `systemctl edit fpe-web`). On minimal systems without polkit, policy saves still succeed and report `saved: true`, `activated: false`, and `activation_error`.

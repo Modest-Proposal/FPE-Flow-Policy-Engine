@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <time.h>
 
 #include <ndpi_api.h>
@@ -51,6 +52,7 @@ struct flow {
     unsigned label_kind;
     uint8_t observed_dscp[2];
     uint8_t mirrored_dscp;
+    bool mirrored_from_reply;
     uint32_t observed_dscp_gen[2];
     struct native_flow_decision decision;
     uint8_t ethernet[2 * native_mac_bytes]; /* Keep both addresses until the first bind. */
@@ -136,6 +138,7 @@ struct native_dpi {
     struct native_dpi_intake intake;
     const struct early_table *early_table;
     bool queries_enabled, retain_mac, standard_conntrack, header_rules, dscp_mirror;
+    uint32_t hash_seed;
     /* Creation order is independent of both hash chains and expiry order. */
     uint64_t query_id, query_high_water;
     struct flow *query_head, *query_tail, *query_cursor;
@@ -248,15 +251,17 @@ static struct flow_tuple packet_tuple(const struct packet *p) {
     return tuple;
 }
 
-static uint32_t endpoint_hash(const struct endpoint *endpoint) {
-    uint32_t hash = UINT32_C(2166136261) ^ endpoint->port;
+static uint32_t endpoint_hash(uint32_t seed, const struct endpoint *endpoint) {
+    uint32_t hash = (UINT32_C(2166136261) ^ seed) * UINT32_C(16777619);
+    hash = (hash ^ endpoint->port) * UINT32_C(16777619);
     for (size_t i = 0; i < sizeof(endpoint->address); ++i)
         hash = (hash ^ endpoint->address[i]) * UINT32_C(16777619);
     return hash;
 }
 
 static struct flow **live_bucket(struct native_dpi *engine, const struct packet *packet) {
-    uint32_t hash = endpoint_hash(&packet->src) + endpoint_hash(&packet->dst);
+    uint32_t hash = endpoint_hash(engine->hash_seed, &packet->src) +
+                    endpoint_hash(engine->hash_seed, &packet->dst);
     hash ^= packet->transport; /* CT destruction probes across VLANs. */
     hash ^= hash >> 16;
     return &engine->index[hash & (engine->buckets - 1)];
@@ -413,7 +418,7 @@ static struct flow *find_flow(struct reader *r, const struct packet *p, unsigned
     return empty;
 }
 
-static int label_flow(struct label *label, const struct flow *f, ndpi_protocol protocol,
+static void label_flow(struct label *label, const struct flow *f, ndpi_protocol protocol,
                        const char *hostname, bool media) {
     memset(label, 0, sizeof(*label));
     label->master = protocol.proto.master_protocol;
@@ -421,11 +426,13 @@ static int label_flow(struct label *label, const struct flow *f, ndpi_protocol p
     label->category = protocol.category;
     label->confidence = f->dpi->core.confidence;
     label->has_hostname = hostname != NULL;
-    if (hostname && snprintf(label->hostname, sizeof(label->hostname), "%s", hostname) >= (int)sizeof(label->hostname))
-        return -1;
+    if (hostname) {
+        size_t len = strnlen(hostname, sizeof(label->hostname) - 1);
+        memcpy(label->hostname, hostname, len);
+        label->hostname[len] = '\0';
+    }
     if (media)
         label->media_types = f->dpi->metadata.flow_multimedia_types;
-    return 0;
 }
 
 static const char *format_label(const struct native_dpi_event *event, enum native_dpi_text field,
@@ -499,6 +506,7 @@ static struct native_dpi_event flow_event_for(const struct native_dpi *engine, c
         },
         .observed_dscp_lifetime = engine->queries_enabled,
         .mirror_dscp = flow->mirrored_dscp,
+        .mirror_from_reply = flow->mirrored_from_reply,
         .identity_state = flow_identity_state_of(flow),
         .device_mac = flow->ethernet_present && flow->binding.bound ? flow->ethernet : NULL,
         .packets = { flow->packets[0], flow->packets[1] },
@@ -515,6 +523,7 @@ static struct native_dpi_event flow_event(const struct flow *flow)
         .flow_id = flow->query_id,
         .observed_dscp = { flow->observed_dscp[0], flow->observed_dscp[1] },
         .mirror_dscp = flow->mirrored_dscp,
+        .mirror_from_reply = flow->mirrored_from_reply,
         .identity_state = flow_identity_state_of(flow),
         .device_mac = flow->ethernet_present && flow->binding.bound ? flow->ethernet : NULL,
         .packets = { flow->packets[0], flow->packets[1] },
@@ -629,10 +638,7 @@ static void emit(struct native_dpi *engine, const struct reader *r, struct flow 
 static void report_guess(struct native_dpi *engine, struct reader *r, struct flow *f) {
     ndpi_protocol guess = ndpi_detection_giveup(r->dpi, f->dpi);
     struct label label;
-    if (label_flow(&label, f, guess, ndpi_get_flow_info(f->dpi, &guess), true)) {
-        engine->failed = true;
-        return;
-    }
+    label_flow(&label, f, guess, ndpi_get_flow_info(f->dpi, &guess), true);
     emit(engine, r, f, f->dpi->core.protocol_was_guessed ? dpi_guessed : dpi_unknown, &label);
     if (!ndpi_is_protocol_detected(f->protocol))
         f->protocol = guess;
@@ -645,10 +651,7 @@ static void inspect(struct native_dpi *engine, struct reader *r, struct flow *f,
     bool guessed = f->dpi->core.protocol_was_guessed != 0;
     if (f->confirmed || (detected && !guessed)) {
         struct label label;
-        if (label_flow(&label, f, f->protocol, ndpi_get_flow_info(f->dpi, &f->protocol), true)) {
-            engine->failed = true;
-            return;
-        }
+        label_flow(&label, f, f->protocol, ndpi_get_flow_info(f->dpi, &f->protocol), true);
         if (!f->confirmed || memcmp(&label, &f->emitted, sizeof(label)) != 0) {
             emit(engine, r, f, f->confirmed ? dpi_revision : dpi_detected, &label);
             f->emitted = label;
@@ -660,10 +663,7 @@ static void inspect(struct native_dpi *engine, struct reader *r, struct flow *f,
     if (classified && (!detected || guessed))
         report_guess(engine, r, f);
     if (classified) {
-        if (label_flow(&f->frozen, f, f->protocol, f->dpi->core.host_server_name, false)) {
-            engine->failed = true;
-            return;
-        }
+        label_flow(&f->frozen, f, f->protocol, f->dpi->core.host_server_name, false);
         f->reported = true;
         ndpi_free_flow(f->dpi);
         f->dpi = NULL;
@@ -689,7 +689,7 @@ static void report_terminal(struct native_dpi *engine, struct reader *r, struct 
         if (!f->confirmed)
             report_guess(engine, r, f);
         else if (!engine->admit) {
-            engine->failed = label_flow(&current, f, f->protocol, NULL, false) != 0;
+            label_flow(&current, f, f->protocol, NULL, false);
             label = &current;
         }
         ndpi_free_flow(f->dpi);
@@ -809,6 +809,13 @@ static struct native_dpi *open_dpi(unsigned readers, const struct native_dpi_con
     engine->context = context;
     engine->reader_count = readers;
     engine->owns_global = !shared;
+    uint32_t seed = 0;
+    if (getrandom(&seed, sizeof(seed), GRND_NONBLOCK) != sizeof(seed)) {
+        struct timespec ts = {0};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        seed = (uint32_t)(ts.tv_nsec ^ (uintptr_t)engine ^ (uint32_t)ts.tv_sec);
+    }
+    engine->hash_seed = seed;
     engine->global = shared ? shared : ndpi_global_init();
     if (!engine->global) {
         free(engine);
@@ -988,6 +995,49 @@ static bool start_inspection(const struct native_dpi *engine, struct flow *flow,
     return true;
 }
 
+static uint8_t l3_dscp(const struct packet *packet)
+{
+    return packet->family == 4 ? (uint8_t)(packet->l3[1] >> 2) :
+        (uint8_t)((((packet->l3[0] & 0x0f) << 4) | (packet->l3[1] >> 4)) >> 2);
+}
+
+static bool record_mirror_dscp(const struct native_dpi *engine, struct flow *flow,
+                               unsigned direction, uint8_t pkt_dscp)
+{
+    if (!engine->dscp_mirror || !flow->binding.bound || flow->pending ||
+        pkt_dscp == 0 || pkt_dscp > 63)
+        return false;
+    const bool pkt_is_reply = (direction != 0) ^ flow->binding.first_is_reply;
+    if (flow->mirrored_dscp == 0) {
+        flow->mirrored_dscp = pkt_dscp;
+        flow->mirrored_from_reply = pkt_is_reply;
+        return true;
+    }
+    if (pkt_is_reply == flow->mirrored_from_reply && pkt_dscp != flow->mirrored_dscp) {
+        flow->mirrored_dscp = pkt_dscp;
+        return true;
+    }
+    return false;
+}
+
+static void deliver_mirror(struct native_dpi *engine, const struct reader *reader,
+                           struct flow *flow, uint64_t ev_gen)
+{
+    if (engine->failed || flow->stale || !engine->dscp_mirror || !flow->binding.bound ||
+        flow->pending || flow->binding.last_verdict > 1 || flow->mirrored_dscp == 0)
+        return;
+    if (engine->standard_conntrack && !flow->fresh) {
+        struct flow_tuple tuple = packet_tuple(&flow->identity);
+        enum native_dpi_admission result = engine->admit(engine->context, &tuple, flow->first, NULL, &flow->binding);
+        if (result != dpi_bind) {
+            engine->failed = result == dpi_error;
+            flow->stale = true;
+            return;
+        }
+    }
+    deliver(engine, reader, flow, dpi_mirror, NULL, ev_gen);
+}
+
 /* Move a confirmed candidate out of the fixed pool before inspecting its
  * first frame. Keep the browser cursor and flow identifier stable. */
 static int publish_pending(struct native_dpi *engine, struct flow **entry, uint64_t now)
@@ -1021,10 +1071,17 @@ static int publish_pending(struct native_dpi *engine, struct flow **entry, uint6
     engine->intake.pending--;
     engine->active++;
     append_live(engine, flow);
+    const uint64_t ev_gen = lifecycle_active_gen(engine);
+    const unsigned prev_verdict = flow->binding.last_verdict;
+    const bool mirror_updated = flow->identity.l3 &&
+        record_mirror_dscp(engine, flow, 0, l3_dscp(&flow->identity));
     if (bypassed)
         emit_early_bypass(engine, &engine->readers[0], flow);
     else
         inspect(engine, &engine->readers[0], flow, &flow->identity);
+    if (mirror_updated && flow->binding.last_verdict <= 1 &&
+        !(prev_verdict == 0 && flow->binding.last_verdict == 1))
+        deliver_mirror(engine, &engine->readers[0], flow, ev_gen);
     flow->identity.l3 = NULL;
     flow->fresh = false;
     struct waiting *slot = (struct waiting *)old;
@@ -1095,7 +1152,8 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
          * pending tuple still gets its second packet or reply checked. */
         if (!retry && !engine->available && engine->misses >= miss_budget)
             return 0;
-        uint32_t key = endpoint_hash(&packet.src) ^ (endpoint_hash(&packet.dst) * 31U);
+        uint32_t key = endpoint_hash(engine->hash_seed, &packet.src) ^
+                       (endpoint_hash(engine->hash_seed, &packet.dst) * 31U);
         struct cooldown *gate = &engine->cooldown[(key ^ (key >> 16)) & 255];
         bool repeat = gate->until && monotonic < gate->until + pending_lifetime_us &&
             gate->family == tuple.family && gate->vlan == packet.vlan &&
@@ -1162,10 +1220,8 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
     }
     const uint64_t ev_gen = lifecycle_active_gen(engine);
     uint8_t pkt_dscp = native_dscp_unavailable;
-    if (engine->queries_enabled || ev_gen || engine->dscp_mirror) {
-        pkt_dscp = packet.family == 4 ? (uint8_t)(packet.l3[1] >> 2) :
-            (uint8_t)((((packet.l3[0] & 0x0f) << 4) | (packet.l3[1] >> 4)) >> 2);
-    }
+    if (engine->queries_enabled || ev_gen || engine->dscp_mirror)
+        pkt_dscp = l3_dscp(&packet);
     if (engine->queries_enabled || ev_gen) {
         if (!flow->query_id)
             flow->query_id = ++engine->query_id;
@@ -1181,28 +1237,15 @@ int native_dpi_live_frame(struct native_dpi *engine, const uint8_t *data, size_t
     flow->ended |= packet.ended;
     append_live(engine, flow);
     if (!engine->failed) {
+        const unsigned prev_verdict = flow->binding.last_verdict;
+        const bool mirror_updated = record_mirror_dscp(engine, flow, direction, pkt_dscp);
         if (flow->dpi)
             inspect(engine, reader, flow, &packet);
         else if (bypassed)
             emit_early_bypass(engine, reader, flow);
-        if (!engine->failed && !flow->stale && engine->dscp_mirror && flow->binding.bound &&
-            !flow->pending && flow->binding.last_verdict <= 1 &&
-            pkt_dscp > 0 && pkt_dscp <= 63 && flow->mirrored_dscp == 0) {
-            bool mirror_ok = true;
-            if (engine->standard_conntrack && !flow->fresh) {
-                struct flow_tuple tuple = packet_tuple(&flow->identity);
-                enum native_dpi_admission result = engine->admit(engine->context, &tuple, flow->first, NULL, &flow->binding);
-                if (result != dpi_bind) {
-                    engine->failed = result == dpi_error;
-                    flow->stale = true;
-                    mirror_ok = false;
-                }
-            }
-            if (mirror_ok) {
-                flow->mirrored_dscp = pkt_dscp;
-                deliver(engine, reader, flow, dpi_mirror, NULL, ev_gen);
-            }
-        }
+        if (mirror_updated && flow->binding.last_verdict <= 1 &&
+            !(prev_verdict == 0 && flow->binding.last_verdict == 1))
+            deliver_mirror(engine, reader, flow, ev_gen);
     }
     flow->fresh = false;
     if (flow->stale)

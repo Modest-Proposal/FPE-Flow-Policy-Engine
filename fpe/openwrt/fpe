@@ -4,13 +4,9 @@
 START=99
 STOP=10
 USE_PROCD=1
-EXTRA_COMMANDS="limits_supported wan_coverage_supported tc_interfaces_supported check_runtime native_runtime_supported native_single_supported native_parallel_supported native_evidence_supported"
+EXTRA_COMMANDS="limits_supported tc_interfaces_supported check_runtime native_runtime_supported native_single_supported native_parallel_supported native_evidence_supported"
 
 limits_supported() {
-    return 0
-}
-
-wan_coverage_supported() {
     return 0
 }
 
@@ -43,6 +39,7 @@ check_runtime() {
     local setting value diagnostic early_marking strict_wash dscp_mirror
     load_profile
     for setting in "$@"; do
+        case "$setting" in *=*) ;; *) return 1;; esac
         value=${setting#*=}
         case "${setting%%=*}" in
             dpi_source) dpi_source=$value;;
@@ -71,6 +68,7 @@ check_runtime() {
             retention_seconds) retention_seconds=$value;;
             wan_owner) wan_owner=$value;;
             tc_upload) tc_upload=$value;;
+            tc_download) tc_download=$value;;
             tc_wan) tc_wan=$value;;
             *) return 1;;
         esac
@@ -136,13 +134,13 @@ load_profile() {
     config_get backend main backend tc-bpf
     config_get dpi_source main dpi_source native
     config_get native_capture main native_capture
-    config_get native_capture_side main native_capture_side
-    config_get native_conntrack_mode main native_conntrack_mode
+    config_get native_capture_side main native_capture_side lan
+    config_get native_conntrack_mode main native_conntrack_mode standard
     config_get_bool early_marking main early_marking 0
     config_get_bool strict_wash main strict_wash 0
     config_get_bool dscp_mirror main dscp_mirror 1
     config_get native_profile main native_profile
-    config_get_bool native_flow_query main native_flow_query 0
+    config_get_bool native_flow_query main native_flow_query 1
     config_get_bool native_evidence main native_evidence 0
     config_get native_recent_flows main native_recent_flows 256
     config_get native_recent_ttl main native_recent_ttl 300
@@ -199,6 +197,9 @@ valid_profile() {
     case "$strict_wash" in ''|0|1) ;; *) return 1;; esac
     case "$dscp_mirror" in ''|0|1) ;; *) return 1;; esac
     case "$early_marking" in ''|0|1) ;; *) return 1;; esac
+    case "$retention" in ''|0|1) ;; *) return 1;; esac
+    case "$native_flow_query" in ''|0|1) ;; *) return 1;; esac
+    case "$native_evidence" in ''|0|1) ;; *) return 1;; esac
     case "$native_workers" in 1|[2-8]) ;; *) return 1;; esac
     valid_cpu_list "$native_worker_cpus" 1 || return 1
     valid_cpu_list "$native_writer_cpus" 0 || return 1
@@ -340,7 +341,8 @@ start_service() {
 }
 
 resolve_trigger_ifaces() {
-    local dev seen=' ' seen_devs=' ' ifaces='' iface l3dev devname proto matched=0 match_dev
+    local dev seen=' ' seen_devs=' ' ifaces='' iface l3dev devname proto matched=0 match_dev had_f=0
+    case $- in *f*) had_f=1;; *) set -f;; esac
     for dev in $wan $tc_wan $tc_download; do
         [ -n "$dev" ] || continue
         case "$seen" in *" $dev "*) continue;; esac
@@ -352,7 +354,10 @@ resolve_trigger_ifaces() {
                 ;;
         esac
     done
-    [ "$seen" != ' ' ] || return 0
+    if [ "$seen" = ' ' ]; then
+        [ "$had_f" = 1 ] || set +f
+        return 0
+    fi
     if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
         for iface in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null); do
             l3dev=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
@@ -381,6 +386,7 @@ resolve_trigger_ifaces() {
     for iface in $ifaces; do
         printf '%s\n' "$iface"
     done
+    [ "$had_f" = 1 ] || set +f
 }
 
 service_triggers() {

@@ -82,19 +82,29 @@ if ! fetch "$FEED_URL" "$TMPDIR/packages.adb" 2>/dev/null || [ ! -s "$TMPDIR/pac
 fi
 
 echo "Downloading signing public key..."
-if ! fetch "$KEY_URL" "$TMPDIR/fpe-feed.pem" || ! grep -q 'BEGIN PUBLIC KEY' "$TMPDIR/fpe-feed.pem"; then
+mkdir -p "$TMPDIR/keys"
+if ! fetch "$KEY_URL" "$TMPDIR/keys/fpe-feed.pem" || ! grep -q 'BEGIN PUBLIC KEY' "$TMPDIR/keys/fpe-feed.pem"; then
 	echo "Error: failed to download a valid public key from ${KEY_URL}." >&2
 	exit 1
 fi
 
+echo "Verifying feed index signature..."
+if ! apk verify --keys-dir "$TMPDIR/keys" "$TMPDIR/packages.adb"; then
+	echo "Error: feed index signature verification failed; aborting without modifying system configuration." >&2
+	exit 1
+fi
+
 mkdir -p /etc/apk/keys /etc/apk/repositories.d
-mv "$TMPDIR/fpe-feed.pem" "$KEY_PATH"
+mv "$TMPDIR/keys/fpe-feed.pem" "$KEY_PATH"
 chmod 644 "$KEY_PATH"
 
 printf '%s\n' "$FEED_URL" > "$REPO_LIST"
 chmod 644 "$REPO_LIST"
 
 touch "$SYSUPGRADE_CONF"
+if [ -s "$SYSUPGRADE_CONF" ] && [ -n "$(tail -c 1 "$SYSUPGRADE_CONF")" ]; then
+	printf '\n' >> "$SYSUPGRADE_CONF"
+fi
 for entry in "$KEY_PATH" "$REPO_LIST"; do
 	if ! grep -qxF "$entry" "$SYSUPGRADE_CONF"; then
 		printf '%s\n' "$entry" >> "$SYSUPGRADE_CONF"

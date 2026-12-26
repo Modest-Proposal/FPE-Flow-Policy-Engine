@@ -65,7 +65,11 @@ struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 8192);
     __type(key, struct flow_key);
+#ifdef FPE_MARK_CT
+    __type(value, struct ct_decision);
+#else
     __type(value, struct decision);
+#endif
 } decisions SEC(".maps");
 
 struct {
@@ -78,6 +82,7 @@ struct {
 #ifdef FPE_MARK_CT
 struct ct_scratch_buf {
     struct flow_key key;
+    struct ct_resolved ct;
     struct mirror_entry entry;
 };
 
@@ -105,8 +110,18 @@ struct {
     __array(values, struct generation);
 } early_active SEC(".maps");
 
+static __always_inline int mac_mismatch(const __u8 *a, const __u8 *b)
+{
+    return (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) |
+           (a[3] ^ b[3]) | (a[4] ^ b[4]) | (a[5] ^ b[5]);
+}
+
 static __always_inline const struct decision *early_decision(
-    struct __sk_buff *skb, __u32 scope, const struct flow_key *wire)
+    struct __sk_buff *skb, __u32 scope, const struct flow_key *wire, _Bool l3
+#ifdef FPE_MARK_CT
+    , _Bool dscp_mirror, struct ct_scratch_buf **scratch_out, enum ct_state *ct_state_out
+#endif
+)
 {
 #ifdef FPE_MARK_CT
     if (scope != FPE_LAN_SCOPE && scope != FPE_WAN_SCOPE)
@@ -132,18 +147,40 @@ static __always_inline const struct decision *early_decision(
         struct ct_scratch_buf *scratch = bpf_map_lookup_elem(&ct_scratch, &zero);
         if (!scratch)
             return 0;
-        __builtin_memset(&scratch->key, 0, sizeof(scratch->key));
-        enum ct_lookup_result result = wire->family == 6 ?
-            lookup_original6(skb, wire, &scratch->key) :
-            lookup_original(skb, wire, &scratch->key);
-        if (result != ct_original)
-            return 0;
+        if (dscp_mirror) {
+            enum ct_state state = ct_resolve(skb, scope, wire, &scratch->key, &scratch->ct);
+            *scratch_out = scratch;
+            *ct_state_out = state;
+            if (state != ct_state_live || !scratch->ct.early_eligible)
+                return 0;
+        } else {
+            __builtin_memset(&scratch->key, 0, sizeof(scratch->key));
+            enum ct_lookup_result result = wire->family == 6 ?
+                lookup_original6(skb, wire, &scratch->key) :
+                lookup_original(skb, wire, &scratch->key);
+            if (result != ct_original)
+                return 0;
+        }
         key = &scratch->key;
-    } else
-#endif
-    if (table->devices && read_packet(skb, 6, mac, sizeof(mac))) {
-        return 0;
+    } else {
+        struct ct_scratch_buf *scratch = bpf_map_lookup_elem(&ct_scratch, &zero);
+        if (!scratch)
+            return 0;
+        enum ct_state state = ct_resolve(skb, scope, wire, &scratch->key, &scratch->ct);
+        if (dscp_mirror) {
+            *scratch_out = scratch;
+            *ct_state_out = state;
+        }
+        if (state != ct_state_no_entry &&
+            (state != ct_state_live || scratch->ct.dir != 0 || scratch->ct.binding.nat == 2))
+            return 0;
+        if (!l3 && table->devices && read_packet(skb, 6, mac, sizeof(mac)))
+            return 0;
     }
+#else
+    if (!l3 && table->devices && read_packet(skb, 6, mac, sizeof(mac)))
+        return 0;
+#endif
     __u16 sport = read_be16(key->ports);
     __u16 dport = read_be16(key->ports + 2);
     for (int i = 0; i < early_limit; i++) {
@@ -157,7 +194,7 @@ static __always_inline const struct decision *early_decision(
         if (!cidr_match(r->local, key->source, r->local_prefix) ||
             !cidr_match(r->peer, key->destination, r->peer_prefix))
             continue;
-        if (r->device && (scope != FPE_LAN_SCOPE || __builtin_memcmp(mac, r->mac, 6)))
+        if (r->device && (scope != FPE_LAN_SCOPE || l3 || mac_mismatch(mac, r->mac)))
             continue;
         return &r->action;
     }
@@ -310,43 +347,109 @@ struct {
 } mirror_marks SEC(".maps");
 
 static __always_inline int mirror_packet(struct __sk_buff *skb, __u32 offset, __u32 scope,
-                                         const struct flow_key *wire, __u8 *header)
+                                         const struct flow_key *wire, __u8 *header, __u64 now,
+                                         struct ct_scratch_buf *scratch, enum ct_state state)
 {
     if (scope != FPE_WAN_SCOPE && scope != FPE_LAN_SCOPE)
         return 0;
-    __u32 zero = 0;
-    struct ct_scratch_buf *scratch = bpf_map_lookup_elem(&ct_scratch, &zero);
-    if (!scratch)
-        return 0;
-    const struct flow_key *mkey = wire;
-    if (scope == FPE_WAN_SCOPE) {
-        __builtin_memset(&scratch->key, 0, sizeof(scratch->key));
-        enum ct_lookup_result result = wire->family == 6 ?
-            lookup_original6(skb, wire, &scratch->key) :
-            lookup_original(skb, wire, &scratch->key);
-        if (result != ct_original)
+    if (!scratch) {
+        __u32 zero = 0;
+        scratch = bpf_map_lookup_elem(&ct_scratch, &zero);
+        if (!scratch)
             return 0;
+    }
+    if (state == ct_state_unlooked)
+        state = ct_resolve(skb, scope, wire, &scratch->key, &scratch->ct);
+    if (state == ct_state_dying) {
+        bpf_map_delete_elem(&mirror_marks, &scratch->key);
+        return 0;
+    }
+    if (state == ct_state_no_entry) {
+        __builtin_memset(&scratch->key, 0, sizeof(scratch->key));
         scratch->key.ifindex = FPE_LAN_SCOPE;
         scratch->key.family = wire->family;
         scratch->key.protocol = wire->protocol;
-        mkey = &scratch->key;
-    }
-    __u8 current = wire->family == 4 ? header[1] >> 2 : (read_be16(header) >> 6) & 63;
-    __u64 now = bpf_ktime_get_ns();
-    if (current) {
-        __builtin_memset(&scratch->entry, 0, sizeof(scratch->entry));
-        scratch->entry.expires_ns = now + 60ULL * 1000000000ULL;
-        scratch->entry.dscp = current;
-        bpf_map_update_elem(&mirror_marks, mkey, &scratch->entry, BPF_ANY);
+        __builtin_memcpy(scratch->key.source, wire->source, 16);
+        __builtin_memcpy(scratch->key.destination, wire->destination, 16);
+        __builtin_memcpy(scratch->key.ports, wire->ports, 4);
+        if (bpf_map_lookup_elem(&mirror_marks, &scratch->key))
+            bpf_map_delete_elem(&mirror_marks, &scratch->key);
         return 0;
     }
-    const struct mirror_entry *latched = bpf_map_lookup_elem(&mirror_marks, mkey);
-    if (latched && latched->expires_ns > now && latched->dscp > 0 && latched->dscp <= 63) {
+    if (state != ct_state_live)
+        return 0;
+
+    if (!now)
+        now = bpf_ktime_get_ns();
+    __u8 current = wire->family == 4 ? header[1] >> 2 : (read_be16(header) >> 6) & 63;
+    __u8 current_wan = scope == FPE_WAN_SCOPE ? 1 : 0;
+    const struct mirror_entry *latched = bpf_map_lookup_elem(&mirror_marks, &scratch->key);
+    _Bool live_latch = latched && latched->expires_ns > now &&
+                       latched->dscp > 0 && latched->dscp <= 63 &&
+                       !mirror_binding_mismatch(&latched->binding, &scratch->ct.binding);
+    if (current) {
+        /* First-seen confirmed nonzero direction owns source_wan; opposite-side nonzero
+         * is preserved without flipping source_wan. */
+        if (!live_latch || latched->source_wan == current_wan) {
+            __builtin_memset(&scratch->entry, 0, sizeof(scratch->entry));
+            scratch->entry.expires_ns = now + 60ULL * 1000000000ULL;
+            scratch->entry.binding = scratch->ct.binding;
+            scratch->entry.dscp = current;
+            scratch->entry.source_wan = current_wan;
+            bpf_map_update_elem(&mirror_marks, &scratch->key, &scratch->entry, BPF_ANY);
+        }
+        return 0;
+    }
+    if (latched && !live_latch) {
+        bpf_map_delete_elem(&mirror_marks, &scratch->key);
+        return 0;
+    }
+    if (live_latch && latched->source_wan != current_wan) {
         long rc = rewrite(skb, offset, wire, header, latched->dscp);
         count(rc < 0 ? fpe_write_error : rc ? fpe_unchanged : fpe_mirrored);
         return 1;
     }
     return 0;
+}
+#endif
+
+#ifdef FPE_MARK_CT
+static __always_inline void retire_key(const struct flow_key *key, __u64 serial)
+{
+    struct ct_decision *other = bpf_map_lookup_elem(&decisions, key);
+    if (other)
+        __sync_val_compare_and_swap(&other->publication, serial, 0);
+}
+
+/* Only on observed loss of identity. Never delete by tuple: userspace may
+ * already have installed a new owner or deliberate grace on the other key. */
+static __always_inline void retire_pair(struct ct_decision *cached,
+    const struct flow_key *wire, __u64 serial)
+{
+    struct flow_key other = { .family = wire->family, .protocol = wire->protocol,
+                              .ifindex = ~wire->ifindex };
+    if (wire->ifindex == FPE_LAN_SCOPE) {
+        __builtin_memcpy(other.source, wire->destination, 16);
+        __builtin_memcpy(other.destination, cached->binding.address, 16);
+        __builtin_memcpy(other.ports, wire->ports + 2, 2);
+        __builtin_memcpy(other.ports + 2, &cached->binding.port, 2);
+    } else {
+        __builtin_memcpy(other.source, cached->binding.address, 16);
+        __builtin_memcpy(other.destination, wire->source, 16);
+        __builtin_memcpy(other.ports, &cached->binding.port, 2);
+        __builtin_memcpy(other.ports + 2, wire->ports, 2);
+    }
+    if (__sync_val_compare_and_swap(&cached->publication, serial, 0) != serial)
+        return;
+    retire_key(&other, serial);
+    if (!cached->binding.nat) {
+        /* Untranslated connections also have both opposite-scope aliases. */
+        other.ifindex = wire->ifindex;
+        retire_key(&other, serial);
+        other = *wire;
+        other.ifindex = ~wire->ifindex;
+        retire_key(&other, serial);
+    }
 }
 #endif
 
@@ -363,28 +466,52 @@ static __always_inline int mark_packet(struct __sk_buff *skb, __u32 scope,
         return TC_ACT_UNSPEC;
     }
 
-    const struct decision *entry = bpf_map_lookup_elem(&decisions, &key);
 #ifdef FPE_MARK_CT
-    if (entry && !entry->grace &&
-        (entry->expires_ns == ~0ULL || entry->expires_ns > bpf_ktime_get_ns()) &&
-        !ct_decision_alive(skb, &key))
+    struct ct_decision *cached = bpf_map_lookup_elem(&decisions, &key);
+    const struct decision *entry = cached ? &cached->action : 0;
+    __u64 serial = cached ? cached->publication : 0;
+    if (!serial)
         entry = 0;
-#endif
+    __u64 now = 0;
+    _Bool expired = 0;
+    if (entry && entry->expires_ns != ~0ULL) {
+        now = bpf_ktime_get_ns();
+        expired = entry->expires_ns <= now;
+        if (expired)
+            entry = 0;
+    }
+    if (entry && !entry->grace) {
+        enum ct_verdict state = ct_validate(skb, &key, &cached->binding);
+        if (state == ct_obsolete)
+            retire_pair(cached, &key, serial);
+        if (state != ct_live)
+            entry = 0;
+    }
+    struct ct_scratch_buf *scratch = 0;
+    enum ct_state ct_state = ct_state_unlooked;
+    /* Compiled early actions are static and have no lease. */
+    if (!entry)
+        entry = early_decision(skb, scope, &key, l3, dscp_mirror, &scratch, &ct_state);
+#else
+    const struct decision *entry = bpf_map_lookup_elem(&decisions, &key);
+    const _Bool expired = entry && entry->expires_ns != ~0ULL && entry->expires_ns <= bpf_ktime_get_ns();
+    if (expired)
+        entry = 0;
 #ifdef FPE_EXPERIMENT_STATIC
     if (!entry)
         entry = static_decision(&key);
 #else
     if (!entry)
-        entry = early_decision(skb, scope, &key);
+        entry = early_decision(skb, scope, &key, l3);
 #endif
-    const _Bool expired = entry && entry->expires_ns != ~0ULL && entry->expires_ns <= bpf_ktime_get_ns();
-    if (!entry || expired) {
+#endif
+    if (!entry) {
         if (strict_wash) {
             count(expired ? fpe_expired : fpe_unmatched);
             wash_packet(skb, offset, &key, header);
         } else {
 #ifdef FPE_MARK_CT
-            if (dscp_mirror && mirror_packet(skb, offset, scope, &key, header))
+            if (dscp_mirror && mirror_packet(skb, offset, scope, &key, header, now, scratch, ct_state))
                 return TC_ACT_UNSPEC;
 #else
             (void)dscp_mirror;
@@ -420,6 +547,18 @@ int fpe_mark_lan(struct __sk_buff *skb)
 }
 
 SEC("classifier")
+int fpe_mark_lan_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_LAN_SCOPE, 0, 0, 1);
+}
+
+SEC("classifier")
+int fpe_mark_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, skb->ifindex, 0, 0, 1);
+}
+
+SEC("classifier")
 int fpe_mark_wan(struct __sk_buff *skb)
 {
     return mark_packet(skb, FPE_WAN_SCOPE, 0, 0, 0);
@@ -438,9 +577,21 @@ int fpe_wash(struct __sk_buff *skb)
 }
 
 SEC("classifier")
+int fpe_wash_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, skb->ifindex, 1, 0, 1);
+}
+
+SEC("classifier")
 int fpe_wash_lan(struct __sk_buff *skb)
 {
     return mark_packet(skb, FPE_LAN_SCOPE, 1, 0, 0);
+}
+
+SEC("classifier")
+int fpe_wash_lan_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_LAN_SCOPE, 1, 0, 1);
 }
 
 SEC("classifier")
@@ -457,15 +608,15 @@ int fpe_wash_wan_l3(struct __sk_buff *skb)
 
 #ifdef FPE_MARK_CT
 SEC("classifier")
-int fpe_mirror(struct __sk_buff *skb)
-{
-    return mark_packet(skb, skb->ifindex, 0, 0, 0);
-}
-
-SEC("classifier")
 int fpe_mirror_lan(struct __sk_buff *skb)
 {
     return mark_packet(skb, FPE_LAN_SCOPE, 0, 1, 0);
+}
+
+SEC("classifier")
+int fpe_mirror_lan_l3(struct __sk_buff *skb)
+{
+    return mark_packet(skb, FPE_LAN_SCOPE, 0, 1, 1);
 }
 
 SEC("classifier")

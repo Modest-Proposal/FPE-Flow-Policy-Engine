@@ -140,9 +140,30 @@ int main(void)
     write_status_file(path, 32769);
     assert(native_check_status(path) == -1);
 
+    /* Group-readable 0640 allowed for fpe-web privilege separation; 0644/0660 rejected. */
+    write_status_file(path, 16384);
+    assert(chmod(path, 0640) == 0);
+    assert(native_check_status(path) == 0);
+    assert(chmod(path, 0644) == 0);
+    assert(native_check_status(path) == -1);
+    assert(chmod(path, 0660) == 0);
+    assert(native_check_status(path) == -1);
+    assert(chmod(path, 0600) == 0);
+
+    /* Runtime dir allows 0700 and 0750; rejects 0755 and 0770. */
+    assert(chmod(dir, 0750) == 0);
+    int dfd = native_runtime_directory(path, false);
+    assert(dfd >= 0);
+    close(dfd);
+    assert(chmod(dir, 0755) == 0);
+    assert(native_runtime_directory(path, false) < 0);
+    assert(chmod(dir, 0770) == 0);
+    assert(native_runtime_directory(path, false) < 0);
+    assert(chmod(dir, 0700) == 0);
+
     unlink(path);
     rmdir(dir);
 
-    puts("hardening_checks: VLAN depth cap (<=2) and 32 KiB status preflight passed.");
+    puts("hardening_checks: VLAN depth cap (<=2), 32 KiB status preflight, and 0640/0750 checks passed.");
     return 0;
 }

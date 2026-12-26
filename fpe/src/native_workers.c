@@ -447,10 +447,15 @@ struct native_workers *native_workers_start(const char *device, const char *sele
         if (setsockopt(group->owners[i].ring.fd, SOL_PACKET, PACKET_FANOUT, &args, sizeof(args)))
             goto error;
 
-    sigset_t usr1, saved_mask;
-    sigemptyset(&usr1);
-    sigaddset(&usr1, SIGUSR1);
-    int mask_rc = pthread_sigmask(SIG_BLOCK, &usr1, &saved_mask);
+    for (unsigned i = 0; i < count; ++i)
+        if (callbacks[i].stop_fd_out)
+            *callbacks[i].stop_fd_out = group->stop;
+    sigset_t worker_signals, saved_mask;
+    sigemptyset(&worker_signals);
+    sigaddset(&worker_signals, SIGINT);
+    sigaddset(&worker_signals, SIGTERM);
+    sigaddset(&worker_signals, SIGUSR1);
+    int mask_rc = pthread_sigmask(SIG_BLOCK, &worker_signals, &saved_mask);
     if (mask_rc) {
         errno = mask_rc;
         goto error;

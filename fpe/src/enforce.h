@@ -42,7 +42,11 @@ void enforcer_sweep(struct enforcer *enforcer);
 struct mark_cache_stats enforcer_stats(const struct enforcer *enforcer);
 int enforcer_close(struct enforcer *enforcer);
 
-enum enforcement_event { classification, activity, finished, new_flow, classification_unresolved, classification_observe, classification_mirror };
+enum enforcement_event {
+    classification, activity, finished, new_flow,
+    classification_unresolved, classification_observe,
+    classification_mirror, classification_mirror_fallback
+};
 
 /* Returns an enforcement outcome, 2 for refresh, 1 for install/withdraw, or 0 for no change. */
 int enforcer_apply(struct enforcer *enforcer, const struct conntrack_result *connection,

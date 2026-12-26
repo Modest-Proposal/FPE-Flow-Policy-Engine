@@ -1,16 +1,22 @@
 # Contributing to FPE (Flow Policy Engine)
 
-Bug reports, test results on different Linux/OpenWrt targets, documentation improvements, and feature requests are welcome via GitHub Issues.
+Thank you for helping improve FPE. Bug reports, setup questions, hardware compatibility reports, documentation improvements, and pull requests are all welcome via GitHub Issues and PRs.
 
-## Development Workflow & Issue Screening
+## Where to Start
 
-- Active day-to-day development happens in a private repository using an AI-assisted workflow, and verified releases are published here.
-- Because of that, please keep issues actionable: include your OpenWrt/Linux version, kernel version, package version, and reproduction steps or logs (`logread`, `ubus call luci.fpe metrics`).
-- Non-constructive criticism, meta-complaints about AI-assisted development, or unactionable drive-by comments will be closed to keep the tracker focused on real bugs and improvements.
+- **Setup questions or policy sharing:** Open a **Question, Setup Help & Policy Sharing** issue.
+- **Bugs or install failures:** Open a **Bug Report** issue. Diagnostics are optional if installation or startup failed — include whatever error text you saw, and ask if you'd like help safely collecting logs.
+- **Hardware & link testing:** Open a **Hardware & Throughput Compatibility Report** with your router/CPU, kernel, topology, and observed CPU/RAM.
+- **Security vulnerabilities:** Please do **not** open a public issue. Use [Private Vulnerability Reporting](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/security/advisories/new).
+
+## Development Workflow & Triage Expectations
+
+- Day-to-day development happens in a private repository with an AI-assisted workflow directed and reviewed by the maintainer, and verified releases are synced here.
+- Actionable reports (platform, kernel/FPE versions, and steps or error output) are triaged first. Issues that stay reproducible and scoped to FPE behavior get prioritized fastest.
 
 ## Pull Requests & Licensing
 
-- Please open an issue before submitting a non-trivial PR so we can align on scope and stock-kernel compatibility (`fpe/bpf/fpe-mark.bpf.o` must remain strictly `0` externs, `0` `.ksyms`, `0` CO-RE relocations).
+- For non-trivial changes, please open an issue first to align on scope and stock-kernel compatibility (`fpe-mark.bpf.o` and `fpe-pair.bpf.o` must remain strictly `0` externs, `0` `.ksyms`, `0` CO-RE relocations).
 - Run the offline verification checks before submitting:
   ```sh
   python3 fpe/tests/luci-acl-scope.py

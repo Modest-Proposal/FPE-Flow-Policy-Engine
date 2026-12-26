@@ -19,9 +19,20 @@ PUB="$SCRIPT_DIR/fpe-feed.pem"
 KEEP="${KEEP:-3}"
 PUSH=0
 
-if [ "${1:-}" = "--push" ]; then
-	PUSH=1
-fi
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--push) PUSH=1 ;;
+		-h|--help)
+			echo "Usage: $0 [--push]"
+			exit 0
+			;;
+		*)
+			echo "Error: unknown option: $1" >&2
+			exit 1
+			;;
+	esac
+	shift
+done
 
 if [ -z "$APK" ] || [ ! -x "$APK" ]; then
 	echo "Error: apk v3 binary not found. Set APK=/path/to/apk (apk-tools 3.x)." >&2
@@ -57,6 +68,13 @@ extract_field() {
 	'
 }
 
+valid_token() {
+	case "$1" in
+		''|.|..|*[!A-Za-z0-9._+-]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 SITE="$W/site"
@@ -82,8 +100,22 @@ for tag in $TAGS; do
 		continue
 	fi
 
-	# Filter SHA256SUMS.txt to .apk entries only, then verify both directions
-	awk '$2 ~ /\.apk$/ { print }' "$DL/SHA256SUMS.txt" > "$DL/apk-sums.txt"
+	# Filter SHA256SUMS.txt to .apk entries only, normalize */./ prefixes, reject paths, then verify both directions
+	awk '
+		{
+			fn = $2
+			sub(/^\*/, "", fn)
+			sub(/^\.\//, "", fn)
+			if (fn ~ /\.apk$/) {
+				if (fn ~ /\// || fn == "" || fn == "." || fn == "..") {
+					bad = 1
+					exit 1
+				}
+				print $1 "  " fn
+			}
+		}
+		END { if (bad) exit 1 }
+	' "$DL/SHA256SUMS.txt" > "$DL/apk-sums.txt"
 	if [ ! -s "$DL/apk-sums.txt" ]; then
 		echo "Skipping $tag (no .apk entries in SHA256SUMS.txt)"
 		continue
@@ -101,8 +133,8 @@ for tag in $TAGS; do
 		pkg_name=$(extract_field "$f" "name")
 		pkg_ver=$(extract_field "$f" "version")
 		pkg_arch=$(extract_field "$f" "arch")
-		if [ -z "$pkg_name" ] || [ -z "$pkg_ver" ] || [ -z "$pkg_arch" ]; then
-			echo "Error: $tag: failed to read apk metadata from $base" >&2
+		if ! valid_token "$pkg_name" || ! valid_token "$pkg_ver" || ! valid_token "$pkg_arch"; then
+			echo "Error: $tag: invalid or missing apk metadata in $base (name='$pkg_name' version='$pkg_ver' arch='$pkg_arch')" >&2
 			exit 1
 		fi
 
@@ -138,7 +170,8 @@ for arch_dir in "$SITE/openwrt-${OPENWRT_BRANCH}"/*; do
 
 	for nf in "$NOARCH"/*.apk; do
 		[ -f "$nf" ] || continue
-		cp -n "$nf" "$arch_dir/" || true
+		dest="$arch_dir/${nf##*/}"
+		[ -e "$dest" ] || cp "$nf" "$dest"
 	done
 
 	(cd "$arch_dir" && "$APK" mkndx --allow-untrusted --sign-key "$KEY" --output packages.adb ./*.apk)
@@ -177,10 +210,23 @@ git add -A
 LATEST_TAG=$(printf '%s\n' "$TAGS" | head -n 1)
 git commit -q -m "Publish signed OpenWrt ${OPENWRT_BRANCH} apk feed (${LATEST_TAG})"
 
+PUSH_URL="https://github.com/${REPO}.git"
 if [ -n "${GH_TOKEN:-}" ]; then
-	PUSH_URL="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+	ASKPASS="$W/git-askpass.sh"
+	(
+		umask 077
+		cat > "$ASKPASS" <<'EOF'
+#!/bin/sh
+case "$1" in
+	*Username*) printf '%s\n' "x-access-token" ;;
+	*Password*) printf '%s\n' "${GH_TOKEN:-}" ;;
+	*) printf '\n' ;;
+esac
+EOF
+	)
+	chmod 700 "$ASKPASS"
+	GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 git push -q -f "$PUSH_URL" gh-pages
 else
-	PUSH_URL="https://github.com/${REPO}.git"
+	GIT_TERMINAL_PROMPT=0 git push -q -f "$PUSH_URL" gh-pages
 fi
-git push -q -f "$PUSH_URL" gh-pages
 echo "Published gh-pages for ${REPO} (${LATEST_TAG})."

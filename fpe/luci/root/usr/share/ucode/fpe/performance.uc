@@ -3,7 +3,6 @@
 
 import * as fs from 'fs';
 
-const legacyRoot = '/var/run/fpe-performance';
 const nativeRoot = '/var/run/fpe-native-performance';
 const helper = '/usr/sbin/fpe-performance';
 const minSeconds = 5, maxSeconds = 300;
@@ -20,11 +19,6 @@ function read(root, name) {
     try { return json(data); } catch (e) { return null; }
 }
 
-function part(root, name, request) {
-    const value = read(root, name);
-    return value?.id == request.id ? value : null;
-}
-
 function helperAlive(state) {
     const pid = state?.helper_pid;
     if (type(pid) != 'int' || pid <= 0 || !state.helper_start_ticks)
@@ -35,25 +29,6 @@ function helperAlive(state) {
         return false;
     const fields = split(trim(substr(raw, end + 2)), / +/);
     return fields[0] != 'Z' && fields[0] != 'X' && int(fields[19]) === state.helper_start_ticks;
-}
-
-function historical(root, id) {
-    const request = read(root, 'request');
-    if (!request || request.id !== id)
-        return null;
-    const fpe = part(root, 'fpe', request), live = part(root, 'live', request), rpc = part(root, 'rpc', request);
-    const end = request.stop || request.deadline;
-    return {
-        schema_version: 1, id: request.id, started_at: request.started_at,
-        mode: request.mode, requested_seconds: request.deadline - request.started,
-        requested_elapsed_seconds: max(0, min(clock(true)[0], end) - request.started),
-        status: fpe && fpe.reason != 'interrupted' ? 'finished' : 'interrupted',
-        completion: fpe?.reason ?? 'interrupted', ...(request.metadata ?? {}),
-        fpe: fpe?.fpe ?? null, process_cpu: fpe?.processes ?? null,
-        clock_ticks_per_second: fpe?.clock_ticks_per_second ?? null,
-        live_flows: live?.report ?? null, rpc: rpc?.methods ?? {},
-        unavailable: ['kernel_program_time', 'broker_queue_delay', 'ndpid_dissection_breakdown', 'browser_time']
-    };
 }
 
 export function controls(observe, statusPath, run, componentVersions) {
@@ -72,11 +47,10 @@ export function controls(observe, statusPath, run, componentVersions) {
         if (state == 'recording')
             state = !helperAlive(active) ? 'interrupted' : elapsed >= active.duration_seconds ? 'finishing' : 'recording';
         const saved = state == 'recording' || state == 'finishing' ? null : read(nativeRoot, 'report');
-        const previous = read(legacyRoot, 'request');
         return {
             status: state, available: state == 'recording' || state == 'finishing' || compatible(),
             id: active?.id, elapsed_seconds: elapsed, duration_seconds: active?.duration_seconds,
-            report_id: saved?.schema_version == 2 ? saved.id : null, historical_id: previous?.id
+            report_id: saved?.schema_version == 2 ? saved.id : null, historical_id: null
         };
     }
 
@@ -106,8 +80,7 @@ export function controls(observe, statusPath, run, componentVersions) {
         const value = read(nativeRoot, 'report');
         if (value?.schema_version == 2 && value.id === args.id)
             return { report: value };
-        const saved = historical(legacyRoot, args.id);
-        return saved ? { report: saved } : { error: 'That performance report is unavailable.' };
+        return { error: 'That performance report is unavailable.' };
     }
 
     return { status, control, report };

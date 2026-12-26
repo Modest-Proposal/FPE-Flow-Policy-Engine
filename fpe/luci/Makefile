@@ -45,7 +45,16 @@ define Package/luci-app-fpe/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT:-}" ]; then
 	/etc/init.d/rpcd reload
-	rm -f /tmp/luci-indexcache /tmp/luci-indexcache.*
+	rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache
+fi
+exit 0
+endef
+
+define Package/luci-app-fpe/postrm
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT:-}" ]; then
+	/etc/init.d/rpcd reload 2>/dev/null || true
+	rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache
 fi
 exit 0
 endef

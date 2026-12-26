@@ -193,6 +193,14 @@ void enforcer_sweep(struct enforcer *e)
         sweep(e, monotonic_ns(now));
 }
 
+/* Local, one-shot handoff. The format is scoped to this daemon ABI and boot. */
+struct restart_verdict {
+    struct flow_tuple original, response;
+    uint64_t expires_ns, preserve, started_ns;
+    uint32_t id;
+    uint8_t dscp, nat;
+};
+
 struct json_object *enforcer_restart_context(struct json_object *policy_document, struct json_object *native,
                                              int argc, char **argv)
 {
@@ -211,6 +219,12 @@ struct json_object *enforcer_restart_context(struct json_object *policy_document
     json_object_array_add(context, json_object_new_string("fpe-native-tc-handoff-v2"));
     json_object_array_add(context, json_object_new_string(boot_id));
     json_object_array_add(context, json_object_new_uint64(namespace.st_ino));
+    json_object_array_add(context, json_object_new_uint64(sizeof(struct restart_verdict)));
+#ifdef FPE_SOURCE_REVISION
+    json_object_array_add(context, json_object_new_string(FPE_SOURCE_REVISION));
+#else
+    json_object_array_add(context, json_object_new_string(""));
+#endif
     json_object_array_add(context, json_object_get(native));
     for (int i = 1; i < argc; ++i)
         json_object_array_add(context, json_object_new_string(argv[i]));
@@ -218,14 +232,6 @@ struct json_object *enforcer_restart_context(struct json_object *policy_document
         json_object_array_add(context, json_object_get(policy_document));
     return context;
 }
-
-/* Local, one-shot handoff. The format is scoped to this daemon ABI and boot. */
-struct restart_verdict {
-    struct flow_tuple original, response;
-    uint64_t expires_ns, preserve, started_ns;
-    uint32_t id;
-    uint8_t dscp, nat;
-};
 
 static uint8_t nat_flags(const struct conntrack_result *connection)
 {
@@ -259,11 +265,16 @@ int enforcer_save_tc(struct enforcer *e, const char *path, const char *context)
             ++missing_timestamp;
             continue;
         }
-        struct restart_verdict saved = {
-            .original = slot->tuple, .response = slot->connection.response,
-            .expires_ns = slot->expires_ns, .preserve = slot->preserve,
-            .started_ns = slot->connection.started_ns, .id = slot->id, .dscp = slot->dscp, .nat = nat_flags(&slot->connection),
-        };
+        struct restart_verdict saved;
+        memset(&saved, 0, sizeof(saved));
+        saved.original = slot->tuple;
+        saved.response = slot->connection.response;
+        saved.expires_ns = slot->expires_ns;
+        saved.preserve = slot->preserve;
+        saved.started_ns = slot->connection.started_ns;
+        saved.id = slot->id;
+        saved.dscp = slot->dscp;
+        saved.nat = nat_flags(&slot->connection);
         ok = fwrite(&saved, sizeof(saved), 1, file) == 1;
     }
     int closed = fclose(file);
@@ -310,7 +321,7 @@ int enforcer_restore_tc(struct enforcer *e, struct conntrack *tracker,
     while (matches && fread(&saved, sizeof(saved), 1, file) == 1) {
         const bool valid_saved_dscp = saved.dscp <= 63 ||
             ((e->strict_wash || e->dscp_mirror) && saved.dscp == tc_observe) ||
-            (e->dscp_mirror && (saved.dscp & tc_mirror_flag) && (saved.dscp & ~(unsigned int)tc_mirror_flag) <= 63);
+            (e->dscp_mirror && (saved.dscp & tc_mirror_flag) && (saved.dscp & 63u) > 0);
         if (!saved.started_ns || !valid_saved_dscp ||
             (saved.original.family != AF_INET && saved.original.family != AF_INET6) ||
             (saved.original.protocol != IPPROTO_TCP && saved.original.protocol != IPPROTO_UDP) ||
@@ -448,11 +459,19 @@ int enforcer_connection_destroyed(struct enforcer *e, const struct conntrack_res
     const struct flow_tuple *tuple = &notice->original;
     struct slot **entry = find_slot(e, tuple);
     struct slot *slot = *entry;
-    if (!slot || slot->id != notice->id || slot->grace)
+    if (!slot || slot->id != notice->id || slot->grace ||
+        (notice->response.family && slot->connection.response.family &&
+         !same_tuple(&slot->connection.response, &notice->response))) {
+        if (e->dscp_mirror && e->tc)
+            tc_backend_forget_mirror(e->tc, notice);
         return 0;
+    }
 #ifdef FPE_NATIVE_DPI
-    if (slot->connection.started_ns && notice->started_ns && slot->connection.started_ns != notice->started_ns)
+    if (slot->connection.started_ns && notice->started_ns && slot->connection.started_ns != notice->started_ns) {
+        if (e->dscp_mirror && e->tc)
+            tc_backend_forget_mirror(e->tc, notice);
         return 0;
+    }
 #endif
 
     struct retained_mark *seed = retained_slot(e->retained_exact, tuple);
@@ -512,15 +531,17 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
         dscp = tc_observe;
         retain = false;
     }
-    if (event == classification_mirror) {
-        /* Explicit rule verdicts always take precedence over mirroring. */
-        if (!e->dscp_mirror || !dscp || dscp > 63)
+    if (event == classification_mirror || event == classification_mirror_fallback) {
+        /* Passive mirror observations never override explicit rules; conclusive
+         * mirror fallback after a definitive no-match replaces them (#306). */
+        const unsigned int raw_dscp = dscp & 63u;
+        if (!e->dscp_mirror || !raw_dscp || (dscp & ~(63u | (unsigned int)tc_mirror_reply_flag)))
             return 0;
-        if (same_flow && !(slot->dscp & tc_mirror_flag))
+        if (event == classification_mirror && same_flow && !(slot->dscp & tc_mirror_flag))
             return enforcement_preserved;
         event = classification;
         match = true;
-        dscp = (dscp & 63u) | tc_mirror_flag;
+        dscp = raw_dscp | (dscp & (unsigned int)tc_mirror_reply_flag) | tc_mirror_flag;
         preserve = ~UINT64_C(1);
         retain = false;
     }
@@ -543,7 +564,7 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
     }
     struct retained_mark *seed = NULL;
     const struct flow_tuple *seed_key = retain_seconds ? tuple : &endpoint;
-    bool inherited = false, preserved = false;
+    bool inherited = false;
     unsigned int ttl = e->ttl;
     if (reconnect) {
         if (!can_inherit(legacy, &endpoint, connection->id, now_ns))
@@ -585,7 +606,7 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
         return 0;
     }
     if (!slot && !match)
-        return preserved ? enforcement_preserved : 0;
+        return 0;
     if (!slot && e->active >= e->capacity) {
         struct slot *oldest = e->first_grace;
         if (inherited || !oldest)
@@ -605,11 +626,14 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
     if (inherited && expires_ns > seed->until_ns)
         expires_ns = seed->until_ns;
     int write_result;
+    bool withdrew = false;
     const bool replace_grace = slot && slot->grace && match && slot->id != connection->id;
-    if (slot && (!same_flow || !match) && !replace_grace)
+    if (slot && (!same_flow || !match) && !replace_grace) {
         write_result = withdraw_slot(e, slot);
-    else
+        withdrew = (write_result == 0);
+    } else {
         write_result = 0;
+    }
     if (!write_result && match)
         write_result = tc_backend_write(e->tc, connection, expires_ns, dscp, preserve);
     if (replace_grace) {
@@ -629,13 +653,13 @@ int enforcer_apply(struct enforcer *e, const struct conntrack_result *connection
         if (!(e->write_errors & (e->write_errors - 1)))
             fprintf(stderr, "FPE verdict write: %s\n", strerror(errno));
         free(new_slot);
-        if (slot)
+        if (slot && withdrew)
             remove_slot(e, entry);
         return -1;
     }
     if (!match) {
         remove_slot(e, entry);
-        return preserved ? enforcement_preserved : 1;
+        return 1;
     }
 
     if (slot) {

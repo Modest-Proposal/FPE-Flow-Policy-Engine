@@ -11,9 +11,10 @@ cmake -S fpe -B build -DCMAKE_BUILD_TYPE=Release \
   -DFPE_NDPI_ROOT=/path/to/ndpi-install \
   -DFPE_BPF_CLANG=/usr/bin/clang
 cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-CMake builds `fped`, `fpe-performance`, `fpe-mark.bpf.o`, `fpe-pair.bpf.o`, and (when `-DFPE_BUILD_MARK_CT=ON`) `mark_ct.bpf.o` from `bpf/mark.bpf.c`, `bpf/mark_ct.bpf.c`, `bpf/pair.bpf.c`, `bpf/mark.h`, `bpf/early.h`, and `bpf/ct_lookup.h`. Active native tests live under `fpe/tests/`.
+CMake builds `fped`, `fpe-performance`, `fpe-mark.bpf.o`, `fpe-pair.bpf.o`, and (when `-DFPE_BUILD_MARK_CT=ON`) `mark_ct.bpf.o` from `bpf/mark.bpf.c`, `bpf/mark_ct.bpf.c`, `bpf/pair.bpf.c`, `bpf/mark.h`, `bpf/early.h`, and `bpf/ct_lookup.h`. Active native tests live under `fpe/tests/`, and `ctest --test-dir build --output-on-failure` runs the unprivileged host test suite (policy validation, compiled matcher parity, IPv6/L3 parsing, retention, PCAP replay, and stock BPF object checks).
 
 ## Native CLI and validation
 

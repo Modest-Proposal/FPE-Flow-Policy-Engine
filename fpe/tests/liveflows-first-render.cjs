@@ -5,7 +5,7 @@ const path = require('node:path');
 const {chromium} = require('playwright');
 
 const root = path.resolve(__dirname, '../luci/root/www/luci-static/resources');
-const sources = Object.fromEntries(['view/fpe/liveflows', 'fpe/provider', 'fpe/preferences', 'fpe/evidence']
+const sources = Object.fromEntries(['view/fpe/liveflows', 'fpe/provider', 'fpe/preferences', 'fpe/evidence', 'fpe/cake']
     .map(name => [name, fs.readFileSync(path.join(root, name + '.js'), 'utf8')]));
 
 function mount(modules) {
@@ -17,19 +17,17 @@ function mount(modules) {
     const rates = location.pathname === '/native-rates';
     const columnLayout = location.pathname === '/native-columns';
     const projection = location.pathname === '/native-projection' || columnLayout;
-    const native = location.pathname === '/native' || identifiers || rates || projection;
+    const firstRender = !identifiers && !rates && !projection && location.pathname !== '/native';
     if (rates) {
         fixture.sampleClock = 1000;
         Object.defineProperty(performance,'now',{value:()=>fixture.sampleClock});
     }
-    if (native) {
-        const wallClock = Date.now;
-        Date.now = () => wallClock() + (fixture.wallOffset || 0);
-        fixture.phase = identifiers ? 'parallel' : 'mark';
-        fixture.pages = [];
-        fixture.details = [];
-        fixture.replyDetail = (index, reply) => fixture.details[index].resolve(reply);
-    }
+    const wallClock = Date.now;
+    Date.now = () => wallClock() + (fixture.wallOffset || 0);
+    fixture.phase = identifiers ? 'parallel' : 'mark';
+    fixture.pages = [];
+    fixture.details = [];
+    fixture.replyDetail = (index, reply) => fixture.details[index].resolve(reply);
     let releaseFirst;
     const first = new Promise(resolve => { releaseFirst = resolve; });
     fixture.finishFirst = outcome => {
@@ -57,20 +55,39 @@ function mount(modules) {
         }
         if (method === 'status') return {'ipv4-address': [{address:'192.0.2.1', mask:24}],
             ...(rates ? {'ipv6-address': [{address:'2001:db8:1::1', mask:64}]} : {})};
+        if (method === 'settings') return {
+            config: {fpe: {enabled: '1'}},
+            state: {fpe: {installed: true, running: true}},
+            readiness: {}
+        };
         if (method === 'evidence_status') {
             fixture.evidenceStatusCalls = (fixture.evidenceStatusCalls || 0) + 1;
-            return fixture.evidenceState || {state:'idle', awaiting_native:true};
+            return fixture.evidenceState || {state:'idle', supported:false};
         }
-        if (native && method === 'inspect_flow' && params.includes('native_key'))
+        if (method === 'inspect_flow' && params.includes('native_key'))
             return new Promise(resolve => fixture.details.push({key:args[0],resolve}));
-        if (method !== 'flows') return {};
-        if (native) {
+        if (method === 'flows') {
             if (JSON.stringify(params) !== JSON.stringify(['feed','native_cursor','native_projection']))
                 throw Error('Unexpected flows RPC params: ' + JSON.stringify(params));
             const feed = args[0];
             const token = args[1] || '';
             const continuation = token !== '';
-            if (!continuation) fixture.requests.push({feed});
+            if (!continuation) fixture.requests.push({feed, at:now(), controls:document.querySelector('.afe input') !== null});
+            if (firstRender) {
+                if (fixture.requests.length === 1 && await first === 'reject') {
+                    if (reject) throw Error('Fixture RPC unavailable');
+                    return {source:'native', state:'unavailable'};
+                }
+                const application = feed === 'recent' ? 'Recent fixture' : 'Active fixture';
+                const instance = 'b'.repeat(32);
+                return {source:'native', state:'ready', page:{version:1, instance, device:'fixture', capture_side:'lan',
+                    cursor:null, flows:[{id:'0:1', worker:0, identity:'confirmed', conntrack_id:1, first_direction:'original',
+                        ip_family:4, ip_protocol:6, source_ip:'192.0.2.10', destination_ip:'198.51.100.20',
+                        source_port:10000, destination_port:443, application, classification:'detected',
+                        hostname:'stream.example', first_seen_us:Date.now()*1000, last_seen_us:Date.now()*1000,
+                        inspection_complete:true, forward_payload_bytes:200, reverse_payload_bytes:100,
+                        forward_packets:2, reverse_packets:1, forward_dscp:0, reverse_dscp:0}]}};
+            }
             if (feed === 'recent' && !columnLayout) return {source:'native',state:'unsupported'};
             fixture.pages.push(token);
             const phase = fixture.phase, instance = 'a'.repeat(32);
@@ -134,29 +151,18 @@ function mount(modules) {
                     {...row,id:'4',application:'Unmatched application',decision:{action:'no_match',enforcement:'unchanged'}}
                 ] : [row]}};
         }
-        const [,feed,generation,chunk] = args;
-        if (chunk === -1) {
-            fixture.requests.push({feed, at:now(), controls:document.querySelector('.afe input') !== null});
-            if (fixture.requests.length === 1 && await first === 'reject') {
-                if (reject) throw Error('Fixture RPC unavailable');
-                return {};
-            }
-            return {generation:feed === 'recent' ? 2 : 1, chunks:1, connected:true};
-        }
-        const application = feed === 'recent' ? 'Recent fixture' : 'Active fixture';
-        return {generation, rows:[{id:feed, source:'192.0.2.10', source_port:10000,
-            destination:'198.51.100.20', destination_port:443, application, classification:'detected',
-            host:'stream.example', transport:'tcp', seen:Math.floor(Date.now()/1000),
-            bytes:200, ended_at:feed === 'recent' ? Math.floor(Date.now()/1000) : null}]};
+        return {};
     }};
     const L = {url:()=>'/fixture', resource:()=>'/fpe.css'};
-    const provider = read('fpe/provider', {baseclass, rpc, L, flowrules:{decision:() => ({})}});
+    const cake = read('fpe/cake', {baseclass, _: value => value});
+    const provider = read('fpe/provider', {baseclass, rpc, L, cake, flowrules:{decision:() => ({})}});
     const preferences = read('fpe/preferences', {baseclass, E, rpc, _: value => value});
+    localStorage.setItem('fpe-ui-mode','advanced');
     const layoutKey = 'fpe-flowdscp-explorer-display';
     if (!columnLayout || !localStorage.getItem(layoutKey))
         localStorage.setItem(layoutKey, JSON.stringify({
             paused:true, interval:9, size:25, feed:location.pathname === '/saved-recent' ? 'recent' : 'active',
-            filters:{search:native?'':'fixture', application:location.pathname === '/saved-recent' ? 'Recent fixture' : ''},
+            filters:{search:firstRender?'fixture':'', application:location.pathname === '/saved-recent' ? 'Recent fixture' : ''},
             ...(columnLayout?{preset:'full',columnWidths:{application:'700',device:-24,protocol:900,unknown:200},
                 columnScroll:'invalid'}:{})
         }));
@@ -170,7 +176,7 @@ function mount(modules) {
     }
     const evidence = projection ? read('fpe/evidence', {baseclass, E, rpc, poll:{add:()=>{}}}) :
         {render:()=>E('button',{type:'button',click:()=>{ fixture.evidence = true; }},'Evidence control')};
-    const view = read('view/fpe/liveflows', {view:baseclass, E, L, rpc, ui:{addNotification:()=>{}}, provider, preferences,
+    const view = read('view/fpe/liveflows', {view:baseclass, E, L, rpc, ui:{addNotification:()=>{}}, provider, preferences, cake,
         workspace:{ruleUrl:()=>'/fixture', loadRules:async()=>[], readRules:()=>[],
             navigation:()=>E('nav',{},[E('a',{'data-flow-page':'device'})]), compose:()=>E('div')},
         evidence,
@@ -194,26 +200,31 @@ function mount(modules) {
         page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
         const html = '<!doctype html><meta charset=utf-8><body><script>(' + mount.toString() + ')(' +
             JSON.stringify(sources).replace(/</g,'\\u003c') + ')</script>';
-        await page.route('http://fpe.test/**', route => route.fulfill({contentType:'text/html',body:html}));
+        await page.route('http://fpe.test/**', route => route.fulfill(
+            route.request().resourceType() === 'stylesheet' ?
+                {contentType:'text/css',path:path.join(root,'fpe/fpe.css')} : {contentType:'text/html',body:html}));
 
+        const feedButton = name => page.getByRole('group',{name:'Flow feed'}).getByRole('button',{name,exact:true});
         async function open(pathname, feed) {
-            await page.goto('http://fpe.test' + pathname);
+            if (page.url()==='about:blank')
+                await page.goto('http://fpe.test' + pathname);
+            else {
+                await page.evaluate(path => history.replaceState(null,'',path), pathname);
+                await page.setContent(html);
+            }
             const search = page.getByRole('textbox',{name:'Search live flows'});
-            const picker = page.getByRole('combobox',{name:'Flow history'});
             await search.waitFor();
             assert.equal(await search.inputValue(),'fixture');
-            assert.equal(await picker.inputValue(),feed);
+            assert.equal(await feedButton(feed==='active'?'Active':'Recent').getAttribute('aria-pressed'),'true');
             await page.waitForFunction(() => fixture.requests.length === 1);
             assert(await page.evaluate(() => fixture.requests[0].controls && fixture.controls <= fixture.requests[0].at));
             assert.equal(await page.getByText('Loading flows…',{exact:true}).count(),1);
             await page.getByRole('button',{name:'Evidence control'}).click();
             assert(await page.evaluate(() => fixture.evidence));
-            return {search,picker};
+            return {search};
         }
 
         if (process.argv.includes('--native-columns')) {
-            await page.route('http://fpe.test/fpe.css', route => route.fulfill({contentType:'text/css',
-                body:fs.readFileSync(path.join(root,'fpe/fpe.css'),'utf8')}));
             await page.setViewportSize({width:420,height:850});
             await page.goto('http://fpe.test/native-columns');
             const region = page.getByRole('region',{name:'Live Flows table'});
@@ -230,8 +241,8 @@ function mount(modules) {
             };
             await page.waitForFunction(() => document.querySelectorAll('tbody tr[data-flow]').length===25);
             assert.equal(await widthValue(),144);
-            assert.equal(await region.getByRole('separator',{name:'Resize Device column'}).getAttribute('aria-valuenow'),'168');
-            assert.equal(await region.getByRole('separator',{name:'Resize Protocol column'}).getAttribute('aria-valuenow'),'104');
+            assert.equal(await region.getByRole('separator',{name:'Resize Device column'}).getAttribute('aria-valuenow'),'148');
+            assert.equal(await region.getByRole('separator',{name:'Resize Protocol column'}).getAttribute('aria-valuenow'),'96');
             assert.equal(await scrolled(),0);
             assert(await region.evaluate(el => el.scrollWidth > el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
             assert.equal(await region.evaluate(el => getComputedStyle(el).touchAction),'auto');
@@ -282,11 +293,11 @@ function mount(modules) {
             assert.equal(await scrolled(),360);
             assert.equal(await widthValue(),225);
 
-            await page.getByRole('button',{name:'Next',exact:true}).click();
+            await page.getByRole('button',{name:'Next',exact:true}).first().click();
             await page.waitForFunction(() => document.querySelectorAll('tbody tr[data-flow]').length===1);
             assert.equal(await scrolled(),360);
             assert.equal(await widthValue(),225);
-            await page.getByRole('button',{name:'Previous',exact:true}).click();
+            await page.getByRole('button',{name:'Previous',exact:true}).first().click();
             await page.waitForFunction(() => document.querySelectorAll('tbody tr[data-flow]').length===25);
 
             const panel = await showColumns();
@@ -314,12 +325,11 @@ function mount(modules) {
             assert.equal(await scrolled(),360);
 
             // Widths are shared across Active/Recent and persisted by column ID.
-            const feed = page.getByRole('combobox',{name:'Flow history'});
-            await feed.selectOption('recent');
+            await feedButton('Recent').click();
             await rows.first().getByRole('button',{name:'Ended HTTP'}).waitFor();
             assert.equal(await widthValue(),225);
             assert.equal(await scrolled(),360);
-            await feed.selectOption('active');
+            await feedButton('Active').click();
             await rows.first().getByRole('button',{name:'Rare HTTP'}).waitFor();
 
             await region.evaluate(el => {el.scrollLeft=277;});
@@ -341,7 +351,7 @@ function mount(modules) {
             await application.press('Enter');
             assert.equal(await widthValue(),144);
             await application.press('ArrowRight');
-            await widePanel.getByRole('button',{name:'Set as default',exact:true}).click();
+            await widePanel.getByRole('button',{name:'Save view defaults',exact:true}).click();
             const defaults = await page.evaluate(() => fixture.savedLayout);
             assert(Buffer.byteLength(defaults)<16384);
             assert.deepEqual(JSON.parse(defaults).columnWidths,{application:160});
@@ -373,10 +383,10 @@ function mount(modules) {
             assert.equal(await rows.count(),25);
             assert.equal(await page.evaluate(() => fixture.pages.length),4);
 
-            await page.getByRole('button',{name:'Next',exact:true}).click();
+            await page.getByRole('button',{name:'Next',exact:true}).first().click();
             await first.waitFor();
             assert.equal(await rows.count(),1);
-            await page.getByRole('button',{name:'Previous',exact:true}).click();
+            await page.getByRole('button',{name:'Previous',exact:true}).first().click();
             await last.waitFor();
             await page.locator('select:has(option[value="asc"])').selectOption('asc');
             await first.waitFor();
@@ -398,7 +408,7 @@ function mount(modules) {
             assert.equal(await page.evaluate(() => fixture.pages.length),6);
 
             // Saved DPI evidence panel: visible, collapsed (0 status RPCs), disabled start from first render, working read-only saved capture.
-            const evSummary = page.locator('summary', {hasText:'Saved DPI evidence'});
+            const evSummary = page.locator('summary', {hasText:'DPI evidence recording'});
             await evSummary.waitFor();
             assert.equal(await page.evaluate(() => fixture.evidenceStatusCalls || 0), 0);
             assert.equal(await page.evaluate(() => {
@@ -407,29 +417,29 @@ function mount(modules) {
             }), true);
             await evSummary.click();
             await page.waitForFunction(() => (fixture.evidenceStatusCalls || 0) === 1);
-            await page.getByText(/awaiting native implementation \(#25\)/).first().waitFor();
+            await page.getByText(/does not support native evidence recording/).first().waitFor();
             const evStart = page.getByRole('button', {name:'Start capture'});
             assert.equal(await evStart.isDisabled(), true);
             // Toggle closed, switch mock to finished saved capture, re-open to verify download/delete enabled & resume disabled.
             await evSummary.click();
             await page.evaluate(() => {
-                fixture.evidenceState = {state:'finished', awaiting_native:true, resumable:true,
-                    id:'deadbeef1234', mode:'reduced', reason:'stopped', records:42, bytes:2048};
+                fixture.evidenceState = {state:'idle', supported:false, legacy:{state:'finished',
+                    id:'deadbeef1234', mode:'reduced', reason:'stopped', records:42, bytes:2048}};
             });
             await evSummary.click();
             await page.waitForFunction(() => (fixture.evidenceStatusCalls || 0) === 2);
-            assert.equal(await page.getByRole('button', {name:'Download JSONL'}).isDisabled(), false);
-            assert.equal(await page.getByRole('button', {name:'Delete capture'}).isDisabled(), false);
-            assert.equal(await page.getByRole('button', {name:'Resume', exact:true}).isDisabled(), true);
+            assert.equal(await page.getByRole('button', {name:'Download legacy JSONL'}).isDisabled(), false);
+            assert.equal(await page.getByRole('button', {name:'Delete legacy capture'}).isDisabled(), false);
+            assert.equal(await page.getByRole('button', {name:'Resume capture', exact:true}).count(), 0);
             // Toggle closed, switch mock to interrupted capture, verify truthful interrupted copy & delete enabled.
             await evSummary.click();
             await page.evaluate(() => {
-                fixture.evidenceState = {state:'interrupted', awaiting_native:true, id:'deadbeef1234'};
+                fixture.evidenceState = {state:'idle', supported:false, legacy:{state:'interrupted', id:'deadbeef1234'}};
             });
             await evSummary.click();
             await page.waitForFunction(() => (fixture.evidenceStatusCalls || 0) === 3);
-            await page.getByText(/cannot be resumed/).waitFor();
-            assert.equal(await page.getByRole('button', {name:'Delete capture'}).isDisabled(), false);
+            await page.getByText(/Interrupted legacy capture/).waitFor();
+            assert.equal(await page.getByRole('button', {name:'Delete legacy capture'}).isDisabled(), false);
 
             assert.deepEqual(errors,[]);
             console.log('Passed continuation timeout, stale next/previous, sorting and filtering without RPC, manual recovery, and saved evidence read-only panel');
@@ -451,7 +461,8 @@ function mount(modules) {
             await ambiguous.getByText('Fwd 1.0 KiB/s · Rev 512 B/s',{exact:true}).waitFor();
             await reversed.getByText('↓ 3.1 KiB',{exact:true}).waitFor();
             await page.evaluate(() => { fixture.sampleClock += 200; fixture.wallOffset += 200; });
-            await refresh.click();
+            // Local sorting reuses the sample, while manual Refresh always fetches.
+            await page.locator('select').filter({has:page.locator('option[value="asc"]')}).selectOption('asc');
             await reversed.getByText('↓ 1.0 KiB/s · ↑ 512 B/s',{exact:true}).waitFor();
             assert.equal(await page.evaluate(() => fixture.pages.length),2);
             await reversed.getByRole('button',{name:'IPv6 fixture',exact:true}).click();
@@ -473,12 +484,13 @@ function mount(modules) {
             const instance = 'a'.repeat(32);
             const first = page.locator('tr[data-flow="'+instance+':0:1"]');
             const second = page.locator('tr[data-flow="'+instance+':7:1"]');
-            await first.getByText('AF31 (26)',{exact:true}).waitFor();
-            await second.getByText('AF31 (26)',{exact:true}).waitFor();
+            await first.getByText('FPE: Marking AF31 (26)',{exact:true}).waitFor();
+            await second.getByText('FPE: Marking AF31 (26)',{exact:true}).waitFor();
             assert.equal(await page.locator('tr[data-flow]').count(),2);
             assert.equal(await page.evaluate(() => fixture.details.length),0);
             await first.getByRole('button',{name:'First owner'}).click();
             await page.getByText('Loading current flow details…',{exact:true}).waitFor();
+            await page.getByRole('button',{name:'Close inspector'}).click();
             await second.getByRole('button',{name:'Second owner'}).click();
             await page.waitForFunction(() => fixture.details.length === 2);
             assert.deepEqual(await page.evaluate(() => fixture.details[1].key),{
@@ -523,11 +535,13 @@ function mount(modules) {
                 await refresh('parallel');
                 await second.waitFor();
                 await refresh(phase);
-                await page.locator('tbody').getByText('Native flow query returned an unsupported reply',{exact:true}).waitFor();
-                assert.equal(await page.locator('tr[data-flow]').count(),0);
+                await page.getByText(/Stale snapshot from .*Native flow query returned an unsupported reply/).waitFor();
+                assert.equal(await page.locator('tr[data-flow]').count(),2);
+                await first.waitFor();
+                await second.waitFor();
             }
             await refresh('single');
-            await page.locator('tr[data-flow="'+instance+':1"]').getByText('AF31 (26)',{exact:true}).waitFor();
+            await page.locator('tr[data-flow="'+instance+':1"]').getByText('FPE: Marking AF31 (26)',{exact:true}).waitFor();
             assert.equal(await page.locator('tr[data-flow]').count(),1);
             await page.getByRole('button',{name:'First owner'}).click();
             await page.waitForFunction(() => fixture.details.length === 4);
@@ -547,13 +561,14 @@ function mount(modules) {
             await http.getByText('↓ 123 B',{exact:true}).waitFor();
             await http.getByText('↑ 42 B',{exact:true}).waitFor();
             await pending.getByText('Forward 123 B',{exact:true}).waitFor();
-            assert(await page.getByRole('button',{name:'Export matching',includeHidden:true}).isDisabled());
+            await pending.getByText('Reverse 42 B',{exact:true}).waitFor();
+            assert.equal(await page.getByRole('button',{name:'Export matching',includeHidden:true}).count(),0);
             await pending.getByRole('button',{name:'Unknown direction'}).click();
             await page.waitForFunction(() => fixture.details.length === 1);
             await page.evaluate(() => fixture.replyDetail(0,{state:'ready',flow:{
                 identity:'pending',classification:'inspecting',inspection_complete:false
             }}));
-            await page.locator('.af-details:visible').getByText('Pending',{exact:true}).waitFor();
+            await page.locator('.af-details:visible').getByText('Pending admission',{exact:true}).waitFor();
             await page.getByRole('button',{name:'Close inspector'}).click();
             await page.locator('tr[data-flow$=":3"]').getByText('FPE: Observe',{exact:true}).waitFor();
             await page.locator('tr[data-flow$=":4"]').getByText('FPE: No match',{exact:true}).waitFor();
@@ -586,7 +601,7 @@ function mount(modules) {
             assert.equal(await page.locator('tr[data-flow]').count(),4);
             assert.equal(await page.evaluate(() => fixture.pages.length),beforeCap+48);
 
-            await page.getByRole('combobox',{name:'Flow history'}).selectOption('recent');
+            await feedButton('Recent').click();
             await page.locator('tbody').getByText(/Recent Flows are unsupported by the running FPE engine/).waitFor();
             assert.equal(await page.evaluate(() => fixture.pages.length),beforeCap+48);
 
@@ -594,7 +609,7 @@ function mount(modules) {
             await page.evaluate(() => fixture.finishFirst('ok'));
             await page.getByRole('button',{name:'Recent fixture',exact:true}).waitFor();
             assert.deepEqual(errors,[]);
-            console.log('Passed native decisions and direction, stable row identity, interrupted and capped walks, and legacy Recent');
+            console.log('Passed native decisions and direction, stable row identity, interrupted and capped walks, and native Recent');
             return;
         }
 
@@ -611,14 +626,14 @@ function mount(modules) {
         await page.evaluate(() => fixture.pollers[0]());
         assert.equal(await page.evaluate(() => fixture.requests.length),1);
 
-        const {picker} = await open('/switch','active');
-        await picker.selectOption('recent');
+        await open('/switch','active');
+        await feedButton('Recent').click();
         await page.getByRole('button',{name:'Refresh',exact:true}).click();
         assert.equal(await page.evaluate(() => fixture.requests.length),1);
         await page.evaluate(() => {
             fixture.staleRow = false;
             new MutationObserver(() => {
-                if (document.querySelector('tr[data-flow=active]')) fixture.staleRow = true;
+                if (document.querySelector('tbody')?.textContent.includes('Active fixture')) fixture.staleRow = true;
             }).observe(document.body,{subtree:true,childList:true});
             fixture.finishFirst('ok');
         });
@@ -632,7 +647,8 @@ function mount(modules) {
         await page.getByText('No matching flows',{exact:true}).waitFor();
         assert.equal(await page.getByText(/Refresh failed/).count(),0);
 
-        await page.goto('http://fpe.test/hidden?search=stream.example');
+        await page.evaluate(() => history.replaceState(null,'','/hidden?search=stream.example'));
+        await page.setContent(html);
         assert.equal(await page.getByRole('textbox',{name:'Search live flows'}).inputValue(),'stream.example');
         await page.waitForFunction(() => fixture.pollers.length === 1);
         await page.evaluate(() => fixture.pollers[0]());
@@ -655,7 +671,7 @@ function mount(modules) {
 
         await open('/unavailable','active');
         await page.evaluate(() => fixture.finishFirst('reject'));
-        await page.getByText('Flow data unavailable. Use Refresh to try again.',{exact:true}).waitFor();
+        await page.locator('tbody').getByText('Native flow socket unavailable',{exact:true}).waitFor();
         await page.getByRole('button',{name:'Refresh',exact:true}).click();
         await page.getByRole('button',{name:'Active fixture',exact:true}).waitFor();
         assert.deepEqual(errors,[]);

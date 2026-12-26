@@ -70,8 +70,9 @@ static int check_endpoint(int dir, const char *name, const char *owner, bool pre
     bool present = !fstatat(dir, name, &bound, AT_SYMLINK_NOFOLLOW);
     if (!present && errno != ENOENT)
         return -1;
+    mode_t smode = bound.st_mode & 0777;
     if (present && (!S_ISSOCK(bound.st_mode) || !native_runtime_owner(bound.st_uid) ||
-                    (bound.st_mode & 0777) != 0600))
+                    (smode != 0600 && smode != 0660)))
         goto conflict;
 
     int fd = openat(dir, owner, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
@@ -202,7 +203,7 @@ static struct native_query *open_query(const char *path, const char *device, con
         goto error;
     }
     snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
-    mode_t mask = umask(0177);
+    mode_t mask = umask(0117);
     int status = bind(query->listener, (const struct sockaddr *)&address, sizeof(address));
     int bind_error = errno;
     umask(mask);
@@ -755,6 +756,48 @@ static bool serve_request(struct native_query *query, char *request, uint64_t no
     return false;
 }
 
+static bool peer_authorized(int fd)
+{
+    struct ucred peer;
+    socklen_t length = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) || length != sizeof(peer))
+        return false;
+    if (peer.uid == 0 || peer.uid == geteuid())
+        return true;
+    const gid_t egid = getegid();
+    if (!egid)
+        return false;
+    if (peer.gid == egid)
+        return true;
+#ifdef SO_PEERGROUPS
+    gid_t stack_groups[64];
+    socklen_t gsize = sizeof(stack_groups);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERGROUPS, stack_groups, &gsize) == 0) {
+        const size_t count = gsize / sizeof(gid_t);
+        for (size_t i = 0; i < count; ++i)
+            if (stack_groups[i] == egid)
+                return true;
+    } else if (errno == ERANGE && gsize > sizeof(stack_groups) && gsize <= 1024 * sizeof(gid_t)) {
+        gid_t *dyn = malloc(gsize);
+        if (dyn) {
+            bool ok = false;
+            if (getsockopt(fd, SOL_SOCKET, SO_PEERGROUPS, dyn, &gsize) == 0) {
+                const size_t count = gsize / sizeof(gid_t);
+                for (size_t i = 0; i < count; ++i)
+                    if (dyn[i] == egid) {
+                        ok = true;
+                        break;
+                    }
+            }
+            free(dyn);
+            if (ok)
+                return true;
+        }
+    }
+#endif
+    return false;
+}
+
 void native_query_service_page(struct native_query *query, short events, bool page_ready)
 {
     if (!query || (query->client < 0 && !(events & POLLIN)))
@@ -790,10 +833,7 @@ void native_query_service_page(struct native_query *query, short events, bool pa
         query->client = accept4(query->listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (query->client < 0)
             return;
-        struct ucred peer;
-        socklen_t length = sizeof(peer);
-        if (getsockopt(query->client, SOL_SOCKET, SO_PEERCRED, &peer, &length) ||
-            length != sizeof(peer) || (peer.uid != 0 && peer.uid != geteuid())) {
+        if (!peer_authorized(query->client)) {
             close_client(query);
             return;
         }

@@ -87,6 +87,12 @@ const nativeStateLabels = {
     unavailable:'Native flow socket unavailable'
 };
 
+function nativeStateText(state, activeFeed) {
+    if (state === 'disabled' && activeFeed !== 'recent')
+        return 'Native Live Flows query socket is disabled. Enable it in Settings.';
+    return nativeStateLabels[state] || nativeStateLabels.unavailable;
+}
+
 const nativeRetireLabels = {
     destroy:'Conntrack destroyed',
     closed:'Observation retired (closed)',
@@ -137,18 +143,6 @@ function sampleSeconds(ms) {
 function incomplete(f) {
     return !num(f.ip_protocol) ||
         !f.local_ip || !f.other_ip;
-}
-
-function isDNS(f) {
-    return [6, 17].includes(Number(f.ip_protocol)) &&
-        (Number(f.other_port) === 53 ||
-         Number(f.local_port) === 53);
-}
-
-function csv(v) {
-    v = str(v);
-    if (/^\s*[=+\-@]/.test(v)) v = "'" + v;
-    return '"' + v.replace(/"/g, '""') + '"';
 }
 
 function select(options) {
@@ -244,18 +238,6 @@ function afDSCPName(n) {
 
     return names[n] ?
         names[n]+' ('+n+')' : 'DSCP '+n;
-}
-
-function afMarkLabel(v) {
-    return ({
-        valid:'Valid stored DSCP',
-        unmarked:'No validity bit',
-        unmatched:'No conntrack match',
-        ambiguous:'Ambiguous tuple',
-        unavailable:'Unavailable',
-        unsupported:'Not TCP/UDP',
-        incomplete:'Incomplete tuple'
-    })[v] || 'Unavailable';
 }
 
 const TIN_META = [
@@ -605,6 +587,7 @@ return view.extend({
             unknown.value.textContent =
                 num(s.unknown)+' / '+num(s.total);
 
+            const directionCount = (s.oriented || 0)+' / '+s.total+' flows oriented';
             var rows = [
                 ['Flow records',num(s.total)],
                 ['IPv4',num(s.ipv4)],
@@ -615,23 +598,10 @@ return view.extend({
                 ['DPI coverage',num(s.telemetry)+' / '+num(s.total)],
                 ['DPI complete',num(s.complete)],
                 ['Guessed protocol',num(s.guessed)],
-                ['Attributed upload',bytes(s.upload)],
-                ['Attributed download',bytes(s.download)],
-                ['Transferred bytes',bytes(s.lifetime)]
-                ,['Valid stored DSCP',num(s.qos_valid)]
-                ,['No validity bit',num(s.qos_unmarked)]
-                ,['Other / unmatched marks',num(s.qos_other)]
-                ,['Policy matches',num(s.qos_observed)]
-                ,['Same DSCP',num(s.qos_same)]
-                ,['Different DSCP',num(s.qos_different)]
-                ,['Policy match without a stored mark',num(s.qos_pending)]
-            ];
-
-            const directionCount = (s.oriented || 0)+' / '+s.total+' flows oriented';
-            rows.splice(9,rows.length,
                 ['Attributed upload payload',s.oriented ? bytes(s.upload) : 'Unavailable', s.oriented ? directionCount : ''],
                 ['Attributed download payload',s.oriented ? bytes(s.download) : 'Unavailable', s.oriented ? directionCount : ''],
-                ['Observed payload total',bytes(s.lifetime)]);
+                ['Observed payload total',bytes(s.lifetime)]
+            ];
 
             Object.entries(s.dscp_counts || {}).forEach(function(r){
                 rows.push(['Observed '+afDSCPName(Number(r[0])),num(r[1])+' flows','either direction']);
@@ -1106,7 +1076,8 @@ return view.extend({
                     const totals = f.local_ip ? [
                         dirLine(payloadBytes(f.download), payloadBytes(f.upload))
                     ] : [
-                        dirLine(payloadBytes(f.forward_payload_bytes), payloadBytes(f.reverse_payload_bytes))
+                        text('div','Forward ' + payloadBytes(f.forward_payload_bytes)),
+                        text('div','Reverse ' + payloadBytes(f.reverse_payload_bytes))
                     ];
                     if (f.retired) {
                         const ended = text('div',nativeRetireText(f.retire_reason) +
@@ -1773,8 +1744,8 @@ return view.extend({
             const stale = data.native_state === 'stale';
             status.textContent =
                 (stale ? 'Stale snapshot from '+new Date(data.generated_at).toLocaleTimeString()+
-                    ' · '+(nativeStateLabels[data.stale_reason] || nativeStateLabels.unavailable) :
-                hasData || data.native_state ? (nativeStateLabels[data.native_state] || nativeStateLabels.unavailable) :
+                    ' · '+nativeStateText(data.stale_reason, feed.value) :
+                hasData || data.native_state ? nativeStateText(data.native_state, feed.value) :
                     (loadFailed ? 'Native Live Flows unavailable' : 'Waiting for flow data')) +
                 (feed.value === 'recent' ? ' · Recent flows' + (data.retention ? ' · Last '+data.retention+' seconds' : '') :
                     paused ? ' · Paused' : hasData && !stale ? ' · Live' : '') +
@@ -1816,7 +1787,7 @@ return view.extend({
             if (!rows.length) {
                 const message = stale ? 'No matching flows in the saved snapshot' :
                     data.native_state && data.native_state !== 'ready' ?
-                    nativeStateLabels[data.native_state] || nativeStateLabels.unavailable :
+                    nativeStateText(data.native_state, feed.value) :
                     hasData ? 'No matching flows' :
                     loadFailed ? 'Flow data unavailable. Use Refresh to try again.' : 'Loading flows…';
                 tbody.appendChild(E('tr',{},[
@@ -2089,6 +2060,17 @@ return view.extend({
             const fpe = initialSettings?.config?.fpe;
             if (!svc?.installed || svc.running || !fpe)
                 return E('div', { hidden: true });
+            if (svc.standalone || svc.runtime?.standalone) {
+                return E('section', { class: 'fpe-hero-card fpe-card', 'aria-label': 'FPE setup' }, [
+                    E('div', { class: 'fpe-hero-top' }, [
+                        E('div', {}, [
+                            text('h3', 'Flow Policy Engine is stopped'),
+                            text('p', 'Start fped via systemd (systemctl start fped.service) to classify live traffic and apply your rules.', { class: 'af-sub' })
+                        ]),
+                        toolrow([E('a', { href: workspace.ruleUrl('settings'), class: 'cbi-button' }, 'Open Settings')])
+                    ])
+                ]);
+            }
             const savedLan = Array.isArray(fpe.tc_upload) ? fpe.tc_upload : [];
             const savedWan = Array.isArray(fpe.tc_wan) && fpe.tc_wan.length ? fpe.tc_wan : (fpe.wan ? [fpe.wan] : []);
             const fresh = fpe.enabled !== '1' && !savedLan.length && !savedWan.length;
@@ -2189,7 +2171,7 @@ return view.extend({
             return items.length ? E('section', { class: 'fpe-readiness-stack', 'aria-label': 'System readiness' }, items) : E('div', { hidden: true });
         })();
         const root = E('div',{'class':'afe fpe-ui'},[
-            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=41')}),
+            E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=42')}),
             text('h2','Live Flows'),
             liveNav,
             liveReadiness,
@@ -2219,6 +2201,11 @@ return view.extend({
             if (!root.isConnected) return;
             restoreColumnScroll();
             const pollFlows = () => {
+                if (!root.isConnected) {
+                    poll.remove(pollFlows);
+                    window.removeEventListener('pagehide', flushColumnScroll);
+                    return;
+                }
                 if (!document.hidden) return refresh(initialPending);
             };
             poll.add(pollFlows,3);

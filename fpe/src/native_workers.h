@@ -34,6 +34,7 @@ struct native_worker_callbacks {
     const atomic_uint_least64_t *lifecycle_gen;
     native_dpi_lifecycle_cb lifecycle;
     void *lifecycle_context;
+    int *stop_fd_out;
 };
 
 struct native_worker_stats {

@@ -3,6 +3,7 @@ package auth
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
@@ -48,15 +49,18 @@ func LoadAuthFile(path string) (Config, error) {
 			continue
 		}
 		if k, v, ok := strings.Cut(line, "="); ok {
-			switch strings.ToLower(strings.TrimSpace(k)) {
+			key := strings.ToLower(strings.TrimSpace(k))
+			switch key {
 			case "user", "username":
 				cfg.Username = strings.TrimSpace(v)
+				continue
 			case "pass", "password":
 				cfg.Password = strings.TrimSpace(v)
+				continue
 			case "token", "bearer_token":
 				cfg.BearerToken = strings.TrimSpace(v)
+				continue
 			}
-			continue
 		}
 		if u, p, ok := strings.Cut(line, ":"); ok && cfg.Username == "" {
 			cfg.Username = strings.TrimSpace(u)
@@ -125,6 +129,12 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 	})
 }
 
+func constantTimeEqual(a, b string) bool {
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
 func authorized(r *http.Request, cfg Config) bool {
 	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
 	if hdr == "" {
@@ -140,7 +150,7 @@ func authorized(r *http.Request, cfg Config) bool {
 		if cfg.BearerToken == "" {
 			return false
 		}
-		return subtle.ConstantTimeCompare([]byte(cred), []byte(cfg.BearerToken)) == 1
+		return constantTimeEqual(cred, cfg.BearerToken)
 	case "basic":
 		if cfg.Username == "" || cfg.Password == "" {
 			return false
@@ -153,8 +163,8 @@ func authorized(r *http.Request, cfg Config) bool {
 		if !ok {
 			return false
 		}
-		uOK := subtle.ConstantTimeCompare([]byte(u), []byte(cfg.Username)) == 1
-		pOK := subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Password)) == 1
+		uOK := constantTimeEqual(u, cfg.Username)
+		pOK := constantTimeEqual(p, cfg.Password)
 		return uOK && pOK
 	default:
 		return false
@@ -172,6 +182,12 @@ func verifySameOriginRPC(r *http.Request) error {
 		u, err := url.Parse(origin)
 		if err != nil || u.Host == "" {
 			return errors.New("invalid Origin header")
+		}
+		if r.TLS != nil && !strings.EqualFold(u.Scheme, "https") {
+			return errors.New("cross-origin RPC scheme mismatch")
+		}
+		if r.TLS == nil && !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+			return errors.New("invalid Origin scheme")
 		}
 		if !strings.EqualFold(u.Host, r.Host) {
 			return errors.New("cross-origin RPC request rejected")

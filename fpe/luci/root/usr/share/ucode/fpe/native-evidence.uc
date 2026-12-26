@@ -8,10 +8,26 @@ const chunkSize = 48 * 1024;
 const footerReserve = 320;
 const resumeReserve = 512;
 
+function sameRegularFile(a, b) {
+    return a?.type == 'file' && b?.type == 'file' &&
+        a.dev?.major == b.dev?.major && a.dev?.minor == b.dev?.minor &&
+        a.inode == b.inode;
+}
+
 function readJSON(path) {
-    if (fs.lstat(path)?.type != 'file')
+    const lst = fs.lstat(path);
+    if (lst?.type != 'file')
         return null;
-    const data = fs.readfile(path, 4096);
+    const file = fs.open(path, 'r');
+    if (!file)
+        return null;
+    const fst = fs.stat('/proc/self/fd/' + file.fileno());
+    if (!sameRegularFile(lst, fst)) {
+        file.close();
+        return null;
+    }
+    const data = file.read(4096);
+    file.close();
     try { return data ? json(data) : null; } catch (e) { return null; }
 }
 
@@ -20,12 +36,14 @@ function writeJSONPrivate(path, value) {
     const data = sprintf('%J\n', value);
     fs.unlink(tmp);
     // The private 0700 directory limits access to root and the service UID.
-    // Publish a root-owned request readable by the dropped worker.
+    // Publish a root-owned request readable by the dropped worker even under umask 077.
     const file = fs.open(tmp, 'wx', 0644);
     if (!file)
         return false;
-    const ok = file.write(data) == length(data) && file.close();
-    if (ok && fs.rename(tmp, path))
+    const wrote = file.write(data) == length(data);
+    const chmodOk = wrote && fs.chmod('/proc/self/fd/' + file.fileno(), 0644);
+    const closed = file.close();
+    if (wrote && chmodOk && closed && fs.rename(tmp, path))
         return true;
     fs.unlink(tmp);
     return false;
@@ -56,15 +74,25 @@ export function nativeStore(directory, lockDir) {
     function withLock(fn) {
         if (unsafeDirectory())
             return { error: 'Unsafe native evidence directory.' };
-        if (!fs.mkdir(lock, 0700))
+        const existing = fs.lstat(lock);
+        if (existing?.type == 'directory')
+            fs.rmdir(lock);
+        else if (existing && existing.type != 'file')
+            return { error: 'Unsafe native evidence lock file.' };
+        const lockFile = fs.open(lock, 'a', 0600);
+        if (!lockFile)
+            return { error: 'Could not open native evidence lock.' };
+        if (!lockFile.lock('xn')) {
+            lockFile.close();
             return { error: 'Another evidence control operation is in progress. Try again shortly.' };
+        }
         let res;
         try {
             res = fn();
         } catch (e) {
             res = { error: 'Could not complete the native evidence operation.' };
         }
-        fs.rmdir(lock);
+        lockFile.close();
         return res;
     }
 
@@ -144,7 +172,7 @@ export function nativeStore(directory, lockDir) {
                             deletable: true, stoppable: false,
                             resume_error: 'FPE stopped before acknowledging the pending resume. Start FPE to recover the completed capture, or delete it.' };
                     }
-                    const st = fs.stat(control);
+                    const st = fs.lstat(control);
                     const delta = st ? time() - st.mtime : 99;
                     const age = delta < 0 ? -delta : delta;
                     if (activeCapable && age <= 5)
@@ -207,7 +235,7 @@ export function nativeStore(directory, lockDir) {
                 return { id: request.id, mode: request.mode || 'reduced', state: 'interrupted',
                     source: 'native', resumable: false, authoritative: false, inferred: false,
                     deletable: true, stoppable: false };
-            const st = fs.stat(control);
+            const st = fs.lstat(control);
             const delta = st ? time() - st.mtime : 99;
             const age = delta < 0 ? -delta : delta;
             if (activeCapable && age <= 5)
@@ -225,7 +253,7 @@ export function nativeStore(directory, lockDir) {
             return { id: request.id, state: 'stopping', source: 'native', resumable: false,
                 authoritative: false, inferred: true, deletable: false, stoppable: false };
         }
-        if (fs.stat(log) || fs.stat(progress))
+        if (fs.lstat(log) || fs.lstat(progress))
             return { id: '', state: 'interrupted', source: 'native', resumable: false,
                 authoritative: false, inferred: !confirmedStopped, deletable: confirmedStopped,
                 stoppable: false };
@@ -242,7 +270,7 @@ export function nativeStore(directory, lockDir) {
                     return { error: 'Native evidence recording is not active in the running FPE service. Enable it in Settings first.' };
                 if (!validId(args.id))
                     return { error: 'Invalid capture identifier.' };
-                if (current.state != 'idle' || fs.stat(log) || fs.stat(progress))
+                if (current.state != 'idle' || fs.lstat(log) || fs.lstat(progress))
                     return { error: 'Stop and delete the existing capture before starting another.' };
                 if (args.device != null && args.device != '')
                     return { error: 'Device-specific recording is deferred for native evidence captures.' };
@@ -304,7 +332,7 @@ export function nativeStore(directory, lockDir) {
                     return { error: 'The capture moved to another segment. Refresh its status before deleting.' };
                 // Remove request.json first so a stale active request can never re-trigger after status/log removal.
                 for (let path in [control, control + '.next', progress, progress + '.next', log, log + '.next'])
-                    if (fs.stat(path) && !fs.unlink(path))
+                    if (fs.lstat(path) && !fs.unlink(path))
                         return { error: 'Could not delete the native capture.' };
                 return { ok: true };
             }
@@ -334,6 +362,11 @@ export function nativeStore(directory, lockDir) {
         const file = fs.open(log, 'r');
         if (!file)
             return { error: 'Could not open the completed capture.' };
+        const fst = fs.stat('/proc/self/fd/' + file.fileno());
+        if (!sameRegularFile(st, fst) || fst.size != result.bytes) {
+            file.close();
+            return { error: 'The capture changed during download.' };
+        }
         let header;
         try { header = json(file.read('line')); } catch (e) {}
         if (header?.type != 'capture' || header?.session != result.id || file.seek(offset) == null) {

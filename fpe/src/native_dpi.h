@@ -59,6 +59,7 @@ struct native_dpi_event {
     uint64_t first, packets[2], bytes[2];
     uint8_t observed_dscp[2];
     uint8_t mirror_dscp;
+    bool mirror_from_reply;
     bool observed_dscp_lifetime;
     enum native_identity_state identity_state;
     const char *protocol, *application, *category, *hostname;

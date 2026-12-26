@@ -14,15 +14,21 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
     event_batch = 64,
+    command_drain_limit = 512,
+    command_channel_bytes = 524288,
+    publish_timeout_ms = 25,
+    publish_cooldown_ms = 250,
     destroy_queue_capacity = 1024,
     ring_timeout_ms = tc_maintenance_interval_ms,
     recent_results = 32,
@@ -33,6 +39,7 @@ struct native_command {
     unsigned winner; /* Zero is no match, otherwise the immutable policy index plus one. */
     enum enforcement_event event;
     uint8_t mirror_dscp;
+    bool mirror_from_reply;
     unsigned owner;
     uint64_t submission;
     uint64_t epoch;
@@ -79,6 +86,8 @@ struct parallel_owner {
     unsigned index;
     uint64_t submissions, worker_epoch, pending_epoch, writer_epoch;
     unsigned long changed;
+    uint64_t publish_cooldown_until_ns;
+    atomic_ulong dropped_commands;
 };
 
 struct native_parallel {
@@ -91,7 +100,7 @@ struct native_parallel {
     const uint8_t *capture_mac;
     unsigned count, recent_limit, recent_ttl;
     bool wan, standard_conntrack, watch_failed, recent_oom;
-    int commands[2], replies[2];
+    int commands[2], replies[2], worker_stop_fd;
     unsigned query_owner;
     bool query_start, query_recent, query_projection;
     uint64_t query_serial, processed[native_worker_max];
@@ -216,20 +225,92 @@ static int enqueue_destroy(struct parallel_owner *owner, const struct conntrack_
     return rc;
 }
 
+static uint64_t mono_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
 static int publish(struct parallel_owner *owner, const struct native_dpi_binding *binding, enum enforcement_event event,
-                   unsigned winner, uint8_t mirror_dscp, uint64_t submission, uint64_t evidence_gen)
+                   unsigned winner, uint8_t mirror_dscp, bool mirror_from_reply, uint64_t submission, uint64_t evidence_gen)
 {
     const struct native_command command = {
         .identity = binding->identity, .winner = winner, .event = event,
-        .mirror_dscp = mirror_dscp,
+        .mirror_dscp = mirror_dscp, .mirror_from_reply = mirror_from_reply,
         .owner = owner->index, .submission = submission, .epoch = owner->worker_epoch,
         .evidence_gen = evidence_gen,
     };
-    if (send_record(owner->parallel->commands[1], &command, sizeof(command))) {
+    if (!send_record(owner->parallel->commands[1], &command, sizeof(command))) {
+        owner->publish_cooldown_until_ns = 0;
+        return 0;
+    }
+    if (errno != EAGAIN && errno != EWOULDBLOCK) {
         perror("Native verdict channel");
         return -1;
     }
-    return 0;
+    const uint64_t start_ns = mono_ns();
+    if (!start_ns)
+        goto drop;
+    if (owner->publish_cooldown_until_ns && start_ns < owner->publish_cooldown_until_ns)
+        goto drop;
+    const uint64_t deadline_ns = start_ns + (uint64_t)publish_timeout_ms * 1000000ULL;
+    bool timed_out = false;
+    for (;;) {
+        const uint64_t now_ns = mono_ns();
+        if (!now_ns)
+            break;
+        if (now_ns >= deadline_ns) {
+            timed_out = true;
+            break;
+        }
+        uint64_t rem_ns = deadline_ns - now_ns;
+        int rem_ms = (int)((rem_ns + 999999ULL) / 1000000ULL);
+        if (rem_ms < 1)
+            rem_ms = 1;
+        struct pollfd waits[2] = {
+            { .fd = owner->parallel->commands[1], .events = POLLOUT },
+            { .fd = owner->parallel->worker_stop_fd, .events = POLLIN },
+        };
+        nfds_t nfds = waits[1].fd >= 0 ? 2 : 1;
+        int ready = poll(waits, nfds, rem_ms);
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("Native verdict channel poll");
+            return -1;
+        }
+        if (ready == 0) {
+            timed_out = true;
+            break;
+        }
+        if (nfds == 2 && waits[1].revents)
+            break;
+        if (waits[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            errno = EPIPE;
+            perror("Native verdict channel");
+            return -1;
+        }
+        if (!send_record(owner->parallel->commands[1], &command, sizeof(command))) {
+            owner->publish_cooldown_until_ns = 0;
+            return 0;
+        }
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            perror("Native verdict channel");
+            return -1;
+        }
+    }
+    if (timed_out) {
+        const uint64_t now_ns = mono_ns();
+        if (now_ns)
+            owner->publish_cooldown_until_ns = now_ns + (uint64_t)publish_cooldown_ms * 1000000ULL;
+    }
+drop:
+    if (atomic_fetch_add_explicit(&owner->dropped_commands, 1, memory_order_relaxed) == 0)
+        fprintf(stderr, "Native worker %u verdict channel saturated; dropping overflow verdicts\n",
+                owner->index);
+    return 1;
 }
 
 static enum native_dpi_admission admit(void *data, const struct flow_tuple *tuple,
@@ -247,7 +328,8 @@ static enum native_dpi_admission admit(void *data, const struct flow_tuple *tupl
     }
     if (!ct.confirmed)
         return binding->bound ? dpi_reject : dpi_wait;
-    if (!native_policy_matches_wire(tuple, &ct, parallel->wan))
+    if ((ct.source_nat && ct.destination_nat) ||
+        !native_policy_matches_wire(tuple, &ct, parallel->wan))
         return dpi_reject;
     if (binding->bound)
         return conntrack_identity_matches(&binding->identity, &ct) ? dpi_bind : dpi_reject;
@@ -267,7 +349,7 @@ static enum native_dpi_admission admit(void *data, const struct flow_tuple *tupl
         .policy_tuple = native_policy_tuple(tuple, &ct, parallel->wan),
     };
     if (!parallel->standard_conntrack && parallel->policy->legacy_retention &&
-        publish(owner, binding, new_flow, 0, 0, 0, 0))
+        publish(owner, binding, new_flow, 0, 0, false, 0, 0) < 0)
         return dpi_error;
     return dpi_bind;
 }
@@ -312,7 +394,14 @@ static int classify(void *data, const struct native_dpi_event *event)
             return 0;
         struct native_flow_decision *decision = event->decision;
         const uint64_t ev_gen = event->evidence_gen;
-        const uint64_t submission = (decision || ev_gen) ? ++owner->submissions : 0;
+        const uint64_t submission = (decision || ev_gen) ? owner->submissions + 1 : 0;
+        int pub = publish(owner, binding, classification_mirror, 0, event->mirror_dscp, event->mirror_from_reply, submission, ev_gen);
+        if (pub < 0)
+            return -1;
+        if (pub > 0)
+            return 0;
+        if (submission)
+            owner->submissions = submission;
         if (decision) {
             decision->evaluated = true;
             decision->unresolved = false;
@@ -321,8 +410,6 @@ static int classify(void *data, const struct native_dpi_event *event)
             decision->requested_dscp = (int)event->mirror_dscp;
             decision->submission = submission;
         }
-        if (publish(owner, binding, classification_mirror, 0, event->mirror_dscp, submission, ev_gen))
-            return -1;
         owner->changed++;
         return 0;
     }
@@ -344,14 +431,14 @@ static int classify(void *data, const struct native_dpi_event *event)
     const char *rule_name = rule ? rule->name : NULL;
     const uint64_t ev_gen = event->evidence_gen;
     struct native_flow_decision *decision = event->decision;
-    if (decision) {
-        decision->evaluated = true;
-        decision->unresolved = unresolved;
-        decision->mirrored = false;
-        decision->rule = rule_name;
-        decision->requested_dscp = req_dscp;
-    }
     if (unresolved) {
+        if (decision) {
+            decision->evaluated = true;
+            decision->unresolved = true;
+            decision->mirrored = false;
+            decision->rule = rule_name;
+            decision->requested_dscp = req_dscp;
+        }
         if (ev_gen)
             native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
                                       event, event->identity_state, native_retire_none,
@@ -366,9 +453,13 @@ static int classify(void *data, const struct native_dpi_event *event)
     if (binding->last_verdict && same_verdict(selected(policy, binding->last_verdict - 1), rule,
                                               policy->strict_wash || policy->dscp_mirror) &&
         !refresh_retention) {
-        if (decision && !rule && policy->dscp_mirror && event->mirror_dscp > 0) {
-            decision->mirrored = true;
-            decision->requested_dscp = (int)event->mirror_dscp;
+        if (decision) {
+            const bool mirrored = !rule && policy->dscp_mirror && event->mirror_dscp > 0;
+            decision->evaluated = true;
+            decision->unresolved = false;
+            decision->mirrored = mirrored;
+            decision->rule = rule_name;
+            decision->requested_dscp = mirrored ? (int)event->mirror_dscp : req_dscp;
         }
         if (ev_gen)
             native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
@@ -377,26 +468,35 @@ static int classify(void *data, const struct native_dpi_event *event)
                                       req_dscp, false, 0);
         return 0;
     }
-    const uint64_t submission = (decision || ev_gen) ? ++owner->submissions : 0;
+    const uint64_t submission = (decision || ev_gen) ? owner->submissions + 1 : 0;
     const bool unknown = event->kind == dpi_unknown && !rule;
     const bool mirror_fallback = !rule && policy->dscp_mirror && event->mirror_dscp > 0;
     const int final_dscp = mirror_fallback ? (int)event->mirror_dscp : req_dscp;
+    int pub = publish(owner, binding,
+                      mirror_fallback ? (unknown ? classification_mirror : classification_mirror_fallback)
+                                      : (unknown ? classification_unresolved : classification),
+                      winner, mirror_fallback ? event->mirror_dscp : 0,
+                      mirror_fallback && event->mirror_from_reply, submission, ev_gen);
+    if (pub < 0)
+        return -1;
     if (ev_gen) {
         enum native_evidence_eval ev_kind = rule ? (rule->observe ? evidence_eval_observe : evidence_eval_matched)
                                                  : evidence_eval_unmatched;
         native_evidence_emit_flow(evidence, ev_gen, owner->index, owner->worker_epoch, event->flow_id,
                                   event, event->identity_state, native_retire_none,
-                                  event->observed_dscp, ev_kind, rule_name, final_dscp, true, submission);
+                                  event->observed_dscp, ev_kind, rule_name, final_dscp,
+                                  pub == 0, pub == 0 ? submission : 0);
     }
-    if (publish(owner, binding,
-                mirror_fallback ? classification_mirror : (unknown ? classification_unresolved : classification),
-                winner, mirror_fallback ? event->mirror_dscp : 0, submission, ev_gen))
-        return -1;
+    if (pub > 0)
+        return 0;
+    if (submission)
+        owner->submissions = submission;
     if (decision) {
-        if (mirror_fallback) {
-            decision->mirrored = true;
-            decision->requested_dscp = (int)event->mirror_dscp;
-        }
+        decision->evaluated = true;
+        decision->unresolved = false;
+        decision->mirrored = mirror_fallback;
+        decision->rule = rule_name;
+        decision->requested_dscp = final_dscp;
         decision->submission = submission;
     }
     /* A later definitive no-match must still be able to withdraw a restored mark. */
@@ -602,11 +702,6 @@ int native_parallel_page_feed(struct native_parallel *parallel, bool start, bool
     return request_page(parallel, rows);
 }
 
-int native_parallel_page(struct native_parallel *parallel, bool start, struct json_object *rows)
-{
-    return native_parallel_page_feed(parallel, start, false, false, rows);
-}
-
 int native_parallel_detail_feed(struct native_parallel *parallel, unsigned owner,
                                 const struct native_flow_key *key, bool recent)
 {
@@ -778,16 +873,18 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
     parallel->standard_conntrack = standard_conntrack;
     parallel->commands[0] = parallel->commands[1] = -1;
     parallel->replies[0] = parallel->replies[1] = -1;
+    parallel->worker_stop_fd = -1;
     for (unsigned i = 0; i < count; ++i) {
         parallel->owners[i].destroys.wake_fd = -1;
         parallel->owners[i].query[0] = parallel->owners[i].query[1] = -1;
+        atomic_init(&parallel->owners[i].dropped_commands, 0);
     }
     if (queries) {
         parallel->results = calloc(count, sizeof(*parallel->results));
         if (!parallel->results || packet_channel(parallel->replies, 2 * native_query_bytes))
             goto error;
     }
-    if (packet_channel(parallel->commands, 32768) || conntrack_watch(tracker, zone, destroyed, parallel))
+    if (packet_channel(parallel->commands, command_channel_bytes) || conntrack_watch(tracker, zone, destroyed, parallel))
         goto error;
     struct native_worker_callbacks callbacks[native_worker_max] = {0};
     for (unsigned i = 0; i < count; ++i) {
@@ -816,6 +913,7 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
             .lifecycle_gen = evidence ? &evidence->active_gen : NULL,
             .lifecycle = evidence ? observe_lifecycle : NULL,
             .lifecycle_context = owner,
+            .stop_fd_out = &parallel->worker_stop_fd,
         };
     }
     if (enforcer_resume_tc(enforcer, tracker, handoff) || parallel->watch_failed)
@@ -838,7 +936,7 @@ error:;
 
 static int drain_commands(struct native_parallel *parallel, native_parallel_apply apply, void *context)
 {
-    for (unsigned i = 0; i < event_batch; ++i) {
+    for (unsigned i = 0; i < command_drain_limit; ++i) {
         struct native_command command;
         int got = receive_record(parallel->commands[0], &command, sizeof(command));
         if (got <= 0)
@@ -858,9 +956,8 @@ static int drain_commands(struct native_parallel *parallel, native_parallel_appl
             if (!found || !ct.confirmed || !conntrack_identity_matches(&command.identity, &ct)) {
                 parallel->stale++;
             } else {
-                outcome = apply(context, &ct, command.event, selected(parallel->policy, command.winner), command.mirror_dscp);
-                if (outcome == -1)
-                    return -1;
+                outcome = apply(context, &ct, command.event, selected(parallel->policy, command.winner),
+                                command.mirror_dscp, command.mirror_from_reply);
             }
         }
         if (command.submission) {
@@ -872,7 +969,8 @@ static int drain_commands(struct native_parallel *parallel, native_parallel_appl
             if (command.evidence_gen &&
                 command.evidence_gen == native_evidence_active_gen(parallel->evidence)) {
                 const struct rule *rule = selected(parallel->policy, command.winner);
-                const int req_dscp = command.event == classification_mirror ? (int)command.mirror_dscp :
+                const int req_dscp = (command.event == classification_mirror ||
+                                      command.event == classification_mirror_fallback) ? (int)command.mirror_dscp :
                                      (rule && !rule->observe ? (int)rule->dscp : -1);
                 native_evidence_emit_enforcement(parallel->evidence, command.evidence_gen,
                                                  command.owner, command.epoch, command.submission,
@@ -989,11 +1087,15 @@ struct json_object *native_parallel_health(struct native_parallel *parallel)
     struct native_worker_stats total = { .capture_available = true };
     unsigned sampled = 0;
     uint64_t overflows = 0;
+    uint64_t verdict_drops = 0;
     for (unsigned i = 0; i < parallel->count; i++) {
         struct destroy_queue *queue = &parallel->owners[i].destroys;
         struct native_worker_stats stats;
         bool available = native_workers_sample(parallel->workers, i, &stats);
         overflows += queue->overflows; /* Only the writer increments this. */
+        const uint64_t owner_verdict_drops = atomic_load_explicit(&parallel->owners[i].dropped_commands,
+                                                                  memory_order_relaxed);
+        verdict_drops += owner_verdict_drops;
         if (available) {
             sampled++;
             accumulate(&total, &stats);
@@ -1007,6 +1109,7 @@ struct json_object *native_parallel_health(struct native_parallel *parallel)
         counter(owner, "worker", i);
         counter(owner, "destroy_overflows", queue->overflows);
         counter(owner, "destroy_capacity", queue->capacity);
+        counter(owner, "verdict_drops", owner_verdict_drops);
         if (!pthread_mutex_trylock(&queue->lock)) {
             unsigned queued = queue->count;
             pthread_mutex_unlock(&queue->lock);
@@ -1016,6 +1119,7 @@ struct json_object *native_parallel_health(struct native_parallel *parallel)
             worker_counters(owner, &stats);
     }
     counter(writer, "destroy_overflows", overflows);
+    counter(writer, "verdict_drops", verdict_drops);
     counter(health, "sampled_workers", sampled);
     json_object_object_add(health, "sample_complete", json_object_new_boolean(sampled == parallel->count));
     if (sampled == parallel->count) {
@@ -1055,9 +1159,10 @@ int native_parallel_stop(struct native_parallel *parallel, native_parallel_apply
         const struct native_worker_stats *stats = &report.workers[i];
         overflows += parallel->owners[i].destroys.overflows;
         fprintf(stderr, "Native worker %u decisions=%lu slots=%u blocks=%u frames=%lu drops=%" PRIu64 " freezes=%" PRIu64 " "
-                "recovery_discards=%lu capacity_skips=%lu pending_committed=%lu pending_rejected=%lu pending_expired=%lu\n",
+                "recovery_discards=%lu capacity_skips=%lu verdict_drops=%lu pending_committed=%lu pending_rejected=%lu pending_expired=%lu\n",
                 i, parallel->owners[i].changed, stats->flow_limit, stats->ring_blocks, stats->seen,
                 stats->drops, stats->freezes, stats->recovery_discards, stats->capacity_skips,
+                atomic_load_explicit(&parallel->owners[i].dropped_commands, memory_order_relaxed),
                 stats->intake.committed, stats->intake.rejected, stats->intake.expired);
     }
     fprintf(stderr, "Native writer stale=%lu destroyed=%lu split_destinations=%lu destroy_overflows=%lu\n",

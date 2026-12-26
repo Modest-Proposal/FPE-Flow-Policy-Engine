@@ -303,3 +303,31 @@
 .fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-foot {
 	border-top-color: var(--fpe-border);
 }
+.fpe-preset-badges {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .4rem;
+}
+.fpe-preset-stage {
+	display: flex;
+	flex-direction: column;
+	gap: .65rem;
+	padding: .85rem 1rem;
+	border: 1px solid var(--border-color-medium, #8885);
+	border-radius: 10px;
+}
+.fpe-preset-stage h4 {
+	margin: 0;
+	font-size: .95rem;
+}
+.fpe-preset-diff {
+	margin: 0;
+	padding-inline-start: 1.25rem;
+	font-size: .86rem;
+	font-variant-numeric: tabular-nums;
+}
+.fpe-ui:not([data-fpe-layout="classic"]) .fpe-preset-stage {
+	background: var(--fpe-surface-subtle);
+	border-color: var(--fpe-accent);
+}

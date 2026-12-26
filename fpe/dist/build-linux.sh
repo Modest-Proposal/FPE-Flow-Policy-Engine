@@ -38,7 +38,8 @@ build_web_packages() {
     "${WEB_STAGE_DIR}/usr/sbin" \
     "${WEB_STAGE_DIR}/usr/share/fpe/web/resources" \
     "${WEB_STAGE_DIR}/usr/share/fpe-web" \
-    "${WEB_STAGE_DIR}/etc/systemd/system"
+    "${WEB_STAGE_DIR}/usr/share/polkit-1/rules.d" \
+    "${WEB_STAGE_DIR}/lib/systemd/system"
   (
     cd "${REPO_ROOT}/fpe/web"
     CGO_ENABLED=0 go test -v ./...
@@ -46,13 +47,17 @@ build_web_packages() {
       -o "${WEB_STAGE_DIR}/usr/sbin/fpe-web" ./cmd/fpe-web
   )
   "${WEB_STAGE_DIR}/usr/sbin/fpe-web" --version
-  cp -a "${REPO_ROOT}/fpe/luci/root/www/luci-static/resources/." "${WEB_STAGE_DIR}/usr/share/fpe/web/resources/"
-  install -m 0644 "${REPO_ROOT}/fpe/dist/fpe-web.service" "${WEB_STAGE_DIR}/etc/systemd/system/fpe-web.service"
+  cp -R "${REPO_ROOT}/fpe/luci/root/www/luci-static/resources/." "${WEB_STAGE_DIR}/usr/share/fpe/web/resources/"
+  find "${WEB_STAGE_DIR}/usr/share/fpe/web/resources" -type d -exec chmod 0755 {} +
+  find "${WEB_STAGE_DIR}/usr/share/fpe/web/resources" -type f -exec chmod 0644 {} +
+  chmod 0755 "${WEB_STAGE_DIR}/usr/sbin/fpe-web"
+  install -m 0644 "${REPO_ROOT}/fpe/dist/fpe-web.service" "${WEB_STAGE_DIR}/lib/systemd/system/fpe-web.service"
+  install -m 0644 "${REPO_ROOT}/fpe/dist/50-fpe-web.rules" "${WEB_STAGE_DIR}/usr/share/polkit-1/rules.d/50-fpe-web.rules"
   install -m 0644 "${REPO_ROOT}/LICENSE" "${WEB_STAGE_DIR}/usr/share/fpe-web/LICENSE"
   install -m 0644 "${REPO_ROOT}/THIRD-PARTY-NOTICES.md" "${WEB_STAGE_DIR}/usr/share/fpe-web/THIRD-PARTY-NOTICES.md"
 
   local web_tar="fpe-web-${WEB_VERSION}-linux-${ARCH}.tar.gz"
-  tar -C "${WEB_STAGE_DIR}" -czf "${OUT_DIR}/${web_tar}" .
+  tar --owner=0 --group=0 -C "${WEB_STAGE_DIR}" -czf "${OUT_DIR}/${web_tar}" .
   echo "==> Created ${OUT_DIR}/${web_tar}"
 
   if command -v dpkg-deb >/dev/null 2>&1; then
@@ -68,7 +73,8 @@ Version: ${web_deb_ver}
 Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
-Depends: fpe (>= 0.2.2)
+Depends: fpe (>= 0.2.5)
+Recommends: polkitd | policykit-1
 Maintainer: Modest-Proposal <363843560+Modest-Proposal@users.noreply.github.com>
 Description: Flow Policy Engine standalone web interface
  Standalone HTTP UI and RPC backend for Flow Policy Engine (fped).
@@ -76,11 +82,39 @@ EOF
     cat > "${deb_root}/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
+if ! id -u fpe-web >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin fpe-web
+fi
+install -d -m 0775 -o root -g fpe-web /etc/fpe
+install -d -m 0770 -o root -g fpe-web /etc/fpe/web-defaults
+if [ -f /etc/fpe/policy.json ]; then
+  chgrp fpe-web /etc/fpe/policy.json
+  chmod 0664 /etc/fpe/policy.json
+fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi
 EOF
-    chmod 0755 "${deb_root}/DEBIAN/postinst"
+    cat > "${deb_root}/DEBIAN/prerm" << 'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl stop fpe-web.service || true
+  systemctl disable fpe-web.service || true
+fi
+EOF
+    cat > "${deb_root}/DEBIAN/postrm" << 'EOF'
+#!/bin/sh
+set -e
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
+if [ "$1" = "purge" ]; then
+  rm -rf /etc/fpe/web-defaults
+  rmdir /etc/fpe 2>/dev/null || true
+fi
+EOF
+    chmod 0755 "${deb_root}/DEBIAN/postinst" "${deb_root}/DEBIAN/prerm" "${deb_root}/DEBIAN/postrm"
     local web_deb="fpe-web-${web_deb_ver}-linux-${ARCH}.deb"
     dpkg-deb --build --root-owner-group "${deb_root}" "${OUT_DIR}/${web_deb}"
     echo "==> Created ${OUT_DIR}/${web_deb}"
@@ -160,6 +194,8 @@ cmake -S "${REPO_ROOT}/fpe" -B "${BUILD_DIR}" \
   -DFPE_SOURCE_REVISION="${SOURCE_REV}" \
   -DFPE_NDPI_COMMIT="${NDPI_COMMIT}"
 cmake --build "${BUILD_DIR}" -j"${JOBS}"
+echo "==> Running CTest host test suite"
+ctest --test-dir "${BUILD_DIR}" --output-on-failure
 DESTDIR="${STAGE_DIR}" cmake --install "${BUILD_DIR}"
 
 # 2b. Strip native ELF user-space binaries (never touch .bpf.o objects)
@@ -177,9 +213,11 @@ echo "==> Running binary smoke checks"
 "${STAGE_DIR}/usr/sbin/fped" --check-native-profile
 
 # 4. Assemble engine release staging tree (fpe-web is packaged separately)
-install -d "${STAGE_DIR}/etc/fpe" "${STAGE_DIR}/etc/systemd/system" "${STAGE_DIR}/usr/share/fpe"
+install -d "${STAGE_DIR}/etc/fpe" "${STAGE_DIR}/etc/default" "${STAGE_DIR}/lib/systemd/system" "${STAGE_DIR}/usr/share/fpe"
+chmod 0755 "${STAGE_DIR}/etc/fpe"
 install -m 0644 "${REPO_ROOT}/fpe/policies/default-starter.json" "${STAGE_DIR}/usr/share/fpe/default-starter.json"
-install -m 0644 "${REPO_ROOT}/fpe/dist/fped.service" "${STAGE_DIR}/etc/systemd/system/fped.service"
+install -m 0644 "${REPO_ROOT}/fpe/dist/fped.service" "${STAGE_DIR}/lib/systemd/system/fped.service"
+install -m 0644 "${REPO_ROOT}/fpe/dist/fped.default" "${STAGE_DIR}/etc/default/fped"
 install -m 0644 "${REPO_ROOT}/LICENSE" "${STAGE_DIR}/usr/share/fpe/LICENSE"
 install -m 0644 "${REPO_ROOT}/THIRD-PARTY-NOTICES.md" "${STAGE_DIR}/usr/share/fpe/THIRD-PARTY-NOTICES.md"
 install -m 0644 "${NDPI_PREFIX}/share/fpe/COPYING-nDPI" "${STAGE_DIR}/usr/share/fpe/COPYING-nDPI"
@@ -187,7 +225,7 @@ install -m 0644 "${NDPI_PREFIX}/share/fpe/ndpi-provenance.txt" "${STAGE_DIR}/usr
 
 # 5. Create portable engine release tarball
 TAR_NAME="fpe-${VERSION}-linux-${ARCH}.tar.gz"
-tar -C "${STAGE_DIR}" -czf "${OUT_DIR}/${TAR_NAME}" .
+tar --owner=0 --group=0 -C "${STAGE_DIR}" -czf "${OUT_DIR}/${TAR_NAME}" .
 echo "==> Created ${OUT_DIR}/${TAR_NAME}"
 
 # 6. Create Debian/Ubuntu engine .deb package if dpkg-deb is available
@@ -209,21 +247,64 @@ Description: Flow Policy Engine (native libnDPI + TC BPF DSCP marking)
  Automatically classifies network flows with embedded libnDPI and enforces
  DSCP policy in-kernel via TC BPF/TCX hooks and netfilter conntrack.
 EOF
+  printf '/etc/default/fped\n' > "${DEB_ROOT}/DEBIAN/conffiles"
   cat > "${DEB_ROOT}/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
 set -e
 if ! id -u fpe >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin fpe || true
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin fpe
+fi
+if getent group fpe-web >/dev/null 2>&1; then
+  policy_group="fpe-web"
+  dir_mode="0775"
+  file_mode="0664"
+else
+  policy_group="root"
+  dir_mode="0755"
+  file_mode="0644"
 fi
 if [ ! -e /etc/fpe/policy.json ] && [ -f /usr/share/fpe/default-starter.json ]; then
-  install -d /etc/fpe
-  install -m 0644 /usr/share/fpe/default-starter.json /etc/fpe/policy.json
+  install -d -m "${dir_mode}" -o root -g "${policy_group}" /etc/fpe
+  install -m "${file_mode}" -o root -g "${policy_group}" /usr/share/fpe/default-starter.json /etc/fpe/policy.json
+elif [ -d /etc/fpe ]; then
+  dir_group="$(stat -c '%G' /etc/fpe 2>/dev/null || echo '')"
+  if [ "${dir_group}" = "fpe" ]; then
+    chgrp "${policy_group}" /etc/fpe
+    chmod "${dir_mode}" /etc/fpe
+  fi
+  if [ -f /etc/fpe/policy.json ]; then
+    file_group="$(stat -c '%G' /etc/fpe/policy.json 2>/dev/null || echo '')"
+    if [ "${file_group}" = "fpe" ]; then
+      chgrp "${policy_group}" /etc/fpe/policy.json
+      chmod "${file_mode}" /etc/fpe/policy.json
+    fi
+  fi
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
 fi
 EOF
-  chmod 0755 "${DEB_ROOT}/DEBIAN/postinst"
+  cat > "${DEB_ROOT}/DEBIAN/prerm" << 'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+  systemctl stop fped.service || true
+  systemctl disable fped.service || true
+fi
+EOF
+  cat > "${DEB_ROOT}/DEBIAN/postrm" << 'EOF'
+#!/bin/sh
+set -e
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl daemon-reload || true
+fi
+if [ "$1" = "purge" ]; then
+  rm -rf /run/fpe-native
+  rm -f /etc/fpe/policy.json /etc/fpe/policy.json.pre-priority
+  rmdir /etc/fpe 2>/dev/null || true
+fi
+EOF
+  chmod 0755 "${DEB_ROOT}/DEBIAN/postinst" "${DEB_ROOT}/DEBIAN/prerm" "${DEB_ROOT}/DEBIAN/postrm"
   DEB_NAME="fpe-${DEB_VER}-linux-${ARCH}.deb"
   dpkg-deb --build --root-owner-group "${DEB_ROOT}" "${OUT_DIR}/${DEB_NAME}"
   echo "==> Created ${OUT_DIR}/${DEB_NAME}"

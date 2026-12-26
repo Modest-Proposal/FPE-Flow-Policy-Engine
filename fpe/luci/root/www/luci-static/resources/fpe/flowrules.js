@@ -81,10 +81,38 @@ function valueAt(flow,path) {
 	},flow);
 }
 
+function globMatch(pattern,actual) {
+	let i=0, j=0, star=-1, retry=0;
+	const p=foldAscii(pattern), s=foldAscii(actual);
+	while (j<s.length) {
+		if (i<p.length && p[i]==='*') { star=i++; retry=j; }
+		else if (i<p.length && p[i]===s[j]) { i++; j++; }
+		else if (star!==-1) { i=star+1; j=++retry; }
+		else return false;
+	}
+	while (i<p.length && p[i]==='*') i++;
+	return i===p.length;
+}
+
+function dnsGlobMatch(pattern,host) {
+	let pi=0, hi=0;
+	for (;;) {
+		const pd=pattern.indexOf('.',pi);
+		const hd=host.indexOf('.',hi);
+		const pe=pd===-1 ? pattern.length : pd;
+		const he=hd===-1 ? host.length : hd;
+		if (pe===pi || he===hi || !globMatch(pattern.slice(pi,pe),host.slice(hi,he)))
+			return false;
+		pi=pd===-1 ? pattern.length : pd+1;
+		hi=hd===-1 ? host.length : hd+1;
+		if (pi===pattern.length || hi===host.length)
+			return pi===pattern.length && hi===host.length;
+	}
+}
+
 function wildcard(actual,pattern,hostname) {
 	if (typeof actual!=='string' || typeof pattern!=='string') return false;
-	const escaped=pattern.split('*').map(part=>part.replace(/[\\^$+?.()|[\]{}]/g,'\\$&'));
-	return new RegExp('^'+escaped.join(hostname?'[^.]*':'.*')+'$','i').test(actual);
+	return hostname ? dnsGlobMatch(pattern,actual) : globMatch(pattern,actual);
 }
 
 const foldAscii = value => value.replace(/[A-Z]/g, char=>char.toLowerCase());
@@ -103,17 +131,45 @@ function parseIpv4(text) {
 	return out;
 }
 
+function formatIpv4(bytes) {
+	return `${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}`;
+}
+
+function formatIpv6(bytes) {
+	const words = [];
+	for (let i = 0; i < 8; i++)
+		words.push((bytes[i * 2] << 8) | bytes[i * 2 + 1]);
+	if (words[0] === 0 && words[1] === 0 && words[2] === 0 &&
+		words[3] === 0 && words[4] === 0 && words[5] === 0xffff)
+		return '::ffff:' + formatIpv4(bytes.subarray(12));
+	let bestStart = -1, bestLen = 1, curStart = -1, curLen = 0;
+	for (let i = 0; i < 8; i++) {
+		if (words[i] === 0) {
+			if (curStart === -1) { curStart = i; curLen = 1; }
+			else curLen++;
+			if (curLen > bestLen) { bestStart = curStart; bestLen = curLen; }
+		} else {
+			curStart = -1; curLen = 0;
+		}
+	}
+	if (bestStart === -1)
+		return words.map(w => w.toString(16)).join(':');
+	const left = words.slice(0, bestStart).map(w => w.toString(16)).join(':');
+	const right = words.slice(bestStart + bestLen).map(w => w.toString(16)).join(':');
+	return left + '::' + right;
+}
+
 function parseIpv6(text) {
 	if (typeof text !== 'string' || !text.includes(':')) return null;
 	const halves = text.split('::');
 	if (halves.length > 2) return null;
-	const parseSide = side => {
+	const parseSide = (side, allowV4) => {
 		if (!side) return [];
 		const parts = side.split(':');
 		const groups = [];
 		for (let i = 0; i < parts.length; i++) {
 			const part = parts[i];
-			if (i === parts.length - 1 && part.includes('.')) {
+			if (allowV4 && i === parts.length - 1 && part.includes('.')) {
 				const v4 = parseIpv4(part);
 				if (!v4) return null;
 				groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
@@ -123,8 +179,8 @@ function parseIpv6(text) {
 		}
 		return groups;
 	};
-	const left = parseSide(halves[0]);
-	const right = halves.length === 2 ? parseSide(halves[1]) : [];
+	const left = parseSide(halves[0], halves.length === 1);
+	const right = halves.length === 2 ? parseSide(halves[1], true) : [];
 	if (!left || !right) return null;
 	const total = left.length + right.length;
 	if (halves.length === 1 ? total !== 8 : total >= 8) return null;
@@ -178,8 +234,13 @@ function compare(node,flow) {
 	if (node.op==='contains') return typeof v==='string' ?
 		foldAscii(v).includes(foldAscii(node.value)) : null;
 	if (node.op==='cidr') return matchCidr(v,node.value);
-	if (node.op==='glob' || node.op==='dns_glob')
+	if (node.op==='glob' || node.op==='dns_glob') {
+		if (typeof v!=='string' || v.length>8192 ||
+			(v.length>2048 && new TextEncoder().encode(v).length>8192) ||
+			(node.op==='dns_glob' && v===''))
+			return null;
 		return [].concat(node.value).some(pattern=>wildcard(v,pattern,node.op==='dns_glob'));
+	}
 	if (typeof v!=='number') return null;
 	switch(node.op) {
 	case 'gt': return v>node.value;
@@ -303,7 +364,7 @@ function earlyStatus(rules, index) {
 			const maxPrefix = cidr.family === 6 ? 128 : 32;
 			if (cidr.prefix === maxPrefix) {
 				if (!cidr.bytes.some(b => b !== 0)) return null;
-				exact[key] = cidr.addr;
+				exact[key] = cidr.family === 6 ? formatIpv6(cidr.bytes) : formatIpv4(cidr.bytes);
 				if (key === 'local_ip') hasLocal = true;
 			} else if (key === 'local_ip' && cidr.prefix > 0) {
 				hasLocal = true;
@@ -316,6 +377,8 @@ function earlyStatus(rules, index) {
 			const fam = v.includes(':') ? 6 : 4;
 			const bytes = fam === 6 ? parseIpv6(v) : parseIpv4(v);
 			if (!bytes || !bytes.some(b => b !== 0)) return null;
+			const canonical = fam === 6 ? formatIpv6(bytes) : formatIpv4(bytes);
+			if (v !== canonical) return null;
 			if (ipFamilyHint && ipFamilyHint !== fam) return null;
 			ipFamilyHint = fam;
 			seenIp.add(key);

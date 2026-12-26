@@ -29,15 +29,16 @@ struct ingress_hook {
 
 struct tc_backend {
     struct bpf_object *object;
-    struct bpf_program *legacy, *lan_marker, *wan_marker, *wan_l3_marker;
+    struct bpf_program *legacy, *legacy_l3, *lan_marker, *lan_l3_marker, *wan_marker, *wan_l3_marker;
     const char *early_reason;
     int generation;
+    uint64_t publication;
     unsigned early_count;
     bool strict_wash, dscp_mirror;
-    int uplink, downlink, map, packet_map;
+    int uplink, downlink, map, packet_map, mirror_map;
     unsigned int wan_index, upload_index, download_index;
-    bool upload_ingress, download_egress;
-    int lan_program, wan_program, wan_l3_program;
+    bool upload_ingress, download_egress, upload_l3, download_l3;
+    int lan_program, lan_l3_program, wan_program, wan_l3_program;
     unsigned int hook_count, upload_count, lan_domain;
     struct ingress_hook hooks[2 * tc_interface_limit];
     char wan[IF_NAMESIZE], upload[IF_NAMESIZE], download[IF_NAMESIZE];
@@ -60,8 +61,8 @@ static bool is_l3_device(const char *name)
     unsigned long value = strtoul(buf, &end, 10);
     if (!end || end == buf || (*end != '\n' && *end != '\0'))
         return false;
-    /* ARPHRD_PPP (512) and ARPHRD_NONE (65534) carry raw IP at offset 0. */
-    return value == 512UL || value == 65534UL;
+    /* ARPHRD_PPP (512), ARPHRD_RAWIP (519), and ARPHRD_NONE (65534) carry raw IP at offset 0. */
+    return value == 512UL || value == 519UL || value == 65534UL;
 }
 
 static unsigned int bridge_master_index(const char *name)
@@ -126,10 +127,10 @@ static void sync_ingress(struct tc_backend *backend)
         struct ingress_hook *hook = &backend->hooks[i];
         unsigned int index = if_nametoindex(hook->name);
         unsigned int master = index ? bridge_master_index(hook->name) : 0;
-        bool l3 = (!hook->lan && index) ? is_l3_device(hook->name) : false;
+        bool l3 = index ? is_l3_device(hook->name) : false;
         bool changed = index != hook->index;
         bool domain_changed = hook->lan && backend->upload_count > 1 && master != hook->master;
-        bool type_changed = !hook->lan && l3 != hook->l3;
+        bool type_changed = l3 != hook->l3;
         if ((changed || domain_changed || type_changed) && hook->link >= 0) {
             close(hook->link);
             hook->link = -1;
@@ -174,8 +175,9 @@ static void sync_ingress(struct tc_backend *backend)
         }
         if (hook->link >= 0)
             continue;
-        int prog = hook->lan ? backend->lan_program :
-            (hook->l3 && backend->wan_l3_program >= 0 ? backend->wan_l3_program : backend->wan_program);
+        int prog = hook->lan
+            ? (hook->l3 && backend->lan_l3_program >= 0 ? backend->lan_l3_program : backend->lan_program)
+            : (hook->l3 && backend->wan_l3_program >= 0 ? backend->wan_l3_program : backend->wan_program);
         hook->link = bpf_link_create(prog, (int)hook->index, (enum bpf_attach_type)tcx_ingress, NULL);
         if (hook->link >= 0) {
             hook->error = 0;
@@ -248,6 +250,8 @@ static bool configure_hooks(struct tc_backend *backend, const char *wan,
         snprintf(backend->wan, sizeof(backend->wan), "%s", wan);
         snprintf(backend->upload, sizeof(backend->upload), "%s", upload ? upload : wan);
         snprintf(backend->download, sizeof(backend->download), "%s", download ? download : wan);
+        backend->upload_l3 = is_l3_device(backend->upload);
+        backend->download_l3 = is_l3_device(backend->download);
     }
     return true;
 }
@@ -257,7 +261,7 @@ static struct bpf_program *select_marker(struct tc_backend *backend, const char 
                                          const char *mirror, const char *strict, bool needed)
 {
     struct bpf_program *plain = bpf_object__find_program_by_name(backend->object, normal);
-    struct bpf_program *mir = bpf_object__find_program_by_name(backend->object, mirror);
+    struct bpf_program *mir = mirror ? bpf_object__find_program_by_name(backend->object, mirror) : NULL;
     struct bpf_program *wash = bpf_object__find_program_by_name(backend->object, strict);
     const bool use_wash = backend->strict_wash;
     const bool use_mirror = !use_wash && backend->dscp_mirror && mir != NULL;
@@ -270,7 +274,7 @@ static struct bpf_program *select_marker(struct tc_backend *backend, const char 
     return use_wash ? wash : (use_mirror ? mir : plain);
 }
 
-static struct bpf_map *inspect_object(struct tc_backend *backend, const char *path)
+static struct bpf_map *inspect_object(struct tc_backend *backend, const char *path, bool enhanced)
 {
     backend->object = bpf_object__open_file(path, NULL);
     long error = libbpf_get_error(backend->object);
@@ -279,14 +283,18 @@ static struct bpf_map *inspect_object(struct tc_backend *backend, const char *pa
         errno = error ? (int)-error : (errno ? errno : EINVAL);
         return NULL;
     }
-    backend->legacy = select_marker(backend, "fpe_mark", "fpe_mirror", "fpe_wash", !backend->hook_count);
+    backend->legacy = select_marker(backend, "fpe_mark", NULL, "fpe_wash", !backend->hook_count);
+    backend->legacy_l3 = select_marker(backend, "fpe_mark_l3", NULL, "fpe_wash_l3", !backend->hook_count);
     backend->lan_marker = select_marker(backend, "fpe_mark_lan", "fpe_mirror_lan", "fpe_wash_lan", backend->hook_count);
+    backend->lan_l3_marker = select_marker(backend, "fpe_mark_lan_l3", "fpe_mirror_lan_l3", "fpe_wash_lan_l3", backend->hook_count);
     backend->wan_marker = select_marker(backend, "fpe_mark_wan", "fpe_mirror_wan", "fpe_wash_wan", backend->hook_count);
     backend->wan_l3_marker = select_marker(backend, "fpe_mark_wan_l3", "fpe_mirror_wan_l3", "fpe_wash_wan_l3", backend->hook_count);
     struct bpf_map *map = bpf_object__find_map_by_name(backend->object, "decisions");
-    if (!map || (backend->hook_count ? (!backend->lan_marker || !backend->wan_marker || !backend->wan_l3_marker) : !backend->legacy) ||
+    if (!map || (backend->hook_count
+                     ? (!backend->lan_marker || !backend->lan_l3_marker || !backend->wan_marker || !backend->wan_l3_marker)
+                     : (!backend->legacy || !backend->legacy_l3)) ||
         bpf_map__key_size(map) != sizeof(struct flow_key) ||
-        bpf_map__value_size(map) != sizeof(struct decision)) {
+        bpf_map__value_size(map) != (enhanced ? sizeof(struct ct_decision) : sizeof(struct decision))) {
         errno = EINVAL;
         return NULL;
     }
@@ -325,19 +333,24 @@ int tc_backend_check(const char *path, const char *wan, const struct tc_interfac
             return -1;
         }
     }
-    struct bpf_map *map = inspect_object(&backend, path);
+    struct bpf_map *map = inspect_object(&backend, path, false);
     if (!map)
         perror(path);
     bpf_object__close(backend.object);
     return map ? 0 : -1;
 }
 
-static int load_marker(struct tc_backend *backend, const char *path, unsigned capacity)
+static int load_marker(struct tc_backend *backend, const char *path, unsigned capacity, bool enhanced)
 {
-    struct bpf_map *map = inspect_object(backend, path);
+    struct bpf_map *map = inspect_object(backend, path, enhanced);
     if (!map)
         return -1;
     int result = bpf_map__set_max_entries(map, capacity * max_keys);
+    if (!result && enhanced && !backend->dscp_mirror) {
+        struct bpf_map *mirror = bpf_object__find_map_by_name(backend->object, "mirror_marks");
+        if (mirror)
+            result = bpf_map__set_autocreate(mirror, false);
+    }
     if (!result)
         result = bpf_object__load(backend->object);
     if (result) {
@@ -376,7 +389,7 @@ static const char *try_early(struct tc_backend *backend, struct tc_early *early,
         return "compile_failed";
     if (!table.count && !backend->dscp_mirror)
         return "no_eligible_rules";
-    if (load_marker(backend, early->object, capacity))
+    if (load_marker(backend, early->object, capacity, true))
         return "load_failed";
     backend->generation = bpf_object__find_map_fd_by_name(backend->object, "early_active");
     if (table.count && publish(backend, &table))
@@ -391,7 +404,7 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
     if (!backend)
         return NULL;
     backend->uplink = backend->downlink = -1;
-    backend->packet_map = -1;
+    backend->packet_map = backend->mirror_map = -1;
     backend->strict_wash = interfaces->strict_wash;
     backend->dscp_mirror = interfaces->dscp_mirror && !interfaces->strict_wash;
 
@@ -402,13 +415,15 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
     backend->early_reason = try_early(backend, interfaces->early, capacity);
     if (interfaces->early)
         interfaces->early->active = !backend->early_reason;
+    if (!backend->early_reason && backend->dscp_mirror)
+        backend->mirror_map = bpf_object__find_map_fd_by_name(backend->object, "mirror_marks");
     if (backend->early_reason) {
         if (interfaces->early && interfaces->early->object)
             fprintf(stderr, "FPE using stock TC marker (%s)\n", backend->early_reason);
         bpf_object__close(backend->object);
         backend->object = NULL;
         backend->generation = -1;
-        if (load_marker(backend, object, capacity))
+        if (load_marker(backend, object, capacity, false))
             goto fail;
         const struct tc_early *early = interfaces->early;
         if (early && early->policy && backend->hook_count && !early->zone && early->lan_capture) {
@@ -430,6 +445,7 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
         backend->packet_map = bpf_map__fd(packets);
     if (backend->hook_count) {
         backend->lan_program = bpf_program__fd(backend->lan_marker);
+        backend->lan_l3_program = backend->lan_l3_marker ? bpf_program__fd(backend->lan_l3_marker) : -1;
         backend->wan_program = bpf_program__fd(backend->wan_marker);
         backend->wan_l3_program = backend->wan_l3_marker ? bpf_program__fd(backend->wan_l3_marker) : -1;
         sync_ingress(backend);
@@ -456,18 +472,19 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
         }
         return backend;
     }
-    int fd = bpf_program__fd(backend->legacy);
+    int up_fd = bpf_program__fd(backend->upload_l3 && backend->legacy_l3 ? backend->legacy_l3 : backend->legacy);
     enum bpf_attach_type up_hook = (enum bpf_attach_type)(backend->upload_ingress ? tcx_ingress : tcx_egress);
-    backend->uplink = bpf_link_create(fd, (int)backend->upload_index, up_hook, NULL);
+    backend->uplink = bpf_link_create(up_fd, (int)backend->upload_index, up_hook, NULL);
     if (backend->uplink < 0)
         goto fail;
+    int down_fd = bpf_program__fd(backend->download_l3 && backend->legacy_l3 ? backend->legacy_l3 : backend->legacy);
     enum bpf_attach_type down_hook = (enum bpf_attach_type)(backend->download_egress ? tcx_egress : tcx_ingress);
-    backend->downlink = bpf_link_create(fd, (int)backend->download_index, down_hook, NULL);
+    backend->downlink = bpf_link_create(down_fd, (int)backend->download_index, down_hook, NULL);
     if (backend->downlink < 0)
         goto fail;
-    fprintf(stderr, "FPE TC BPF attached: upload %s %s, download %s %s\n",
-            backend->upload, backend->upload_ingress ? "ingress" : "egress",
-            backend->download, backend->download_egress ? "egress" : "ingress");
+    fprintf(stderr, "FPE TC BPF attached: upload %s %s%s, download %s %s%s\n",
+            backend->upload, backend->upload_ingress ? "ingress" : "egress", backend->upload_l3 ? " (L3)" : "",
+            backend->download, backend->download_egress ? "egress" : "ingress", backend->download_l3 ? " (L3)" : "");
     return backend;
 
 invalid:
@@ -502,7 +519,9 @@ bool tc_backend_ready(struct tc_backend *backend)
     }
     return if_nametoindex(backend->wan) == backend->wan_index &&
            if_nametoindex(backend->upload) == backend->upload_index &&
-           if_nametoindex(backend->download) == backend->download_index;
+           if_nametoindex(backend->download) == backend->download_index &&
+           is_l3_device(backend->upload) == backend->upload_l3 &&
+           is_l3_device(backend->download) == backend->download_l3;
 }
 
 static bool report_hook(struct json_object *hooks, const char *device, bool upload, bool ingress,
@@ -617,14 +636,82 @@ static unsigned int wire_keys(const struct tc_backend *backend, const struct con
     return 4;
 }
 
-static int remove_decision(int map, const struct flow_key *key, uint32_t id)
+/* wire_keys emits LAN/WAN pairs. For DNAT and the second untranslated
+ * pair, the LAN packet is the reply instead of the original. */
+static struct ct_binding binding_for(const struct conntrack_result *ct,
+                                     const struct flow_key *keys, unsigned i)
 {
-    struct decision previous;
-    if (bpf_map_lookup_elem(map, key, &previous))
+    const struct flow_key *other = &keys[i ^ 1];
+    bool wan = keys[i].ifindex == FPE_WAN_SCOPE;
+    struct ct_binding binding = {
+        .reply = wan != (ct->destination_nat || i >= 2),
+        .nat = ct->source_nat || ct->destination_nat
+    };
+    memcpy(binding.address, wan ? other->source : other->destination, sizeof(binding.address));
+    memcpy(&binding.port, other->ports + (wan ? 0 : 2), sizeof(binding.port));
+    return binding;
+}
+
+static int owned_decision(struct tc_backend *backend, const struct conntrack_result *ct,
+                          const struct flow_key *keys, unsigned i, struct ct_decision *previous)
+{
+    if (bpf_map_lookup_elem(backend->map, &keys[i], previous))
         return errno == ENOENT ? 0 : -1;
-    if (previous.connection_id != id)
+    if (previous->action.connection_id != ct->id)
         return 0;
-    return bpf_map_delete_elem(map, key) && errno != ENOENT ? -1 : 0;
+    if (!backend->early_reason) {
+        struct ct_binding binding = binding_for(ct, keys, i);
+        if (memcmp(&previous->binding, &binding, sizeof(binding)))
+            return 0;
+    }
+    return 1;
+}
+
+static int remove_decision(struct tc_backend *backend, const struct conntrack_result *ct,
+                           const struct flow_key *keys, unsigned i)
+{
+    struct ct_decision previous;
+    int owned = owned_decision(backend, ct, keys, i, &previous);
+    if (owned <= 0)
+        return owned;
+    return bpf_map_delete_elem(backend->map, &keys[i]) && errno != ENOENT ? -1 : 0;
+}
+
+static bool key_is_reply(const struct conntrack_result *ct, unsigned int i)
+{
+    return ct->destination_nat ? i == 0 : (i == 1 || i == 2);
+}
+
+static void clear_mirror_mark(struct tc_backend *backend, const struct conntrack_result *ct,
+                              bool match_binding)
+{
+    if (!backend || backend->mirror_map < 0 || !ct || !ct->original.family ||
+        (ct->source_nat && ct->destination_nat))
+        return;
+    struct flow_key mkey = key_for(&ct->original, FPE_LAN_SCOPE, false);
+    if (!match_binding) {
+        (void)bpf_map_delete_elem(backend->mirror_map, &mkey);
+        return;
+    }
+    struct mirror_entry existing;
+    if (bpf_map_lookup_elem(backend->mirror_map, &mkey, &existing))
+        return;
+    uint8_t nat = ct->source_nat ? 1 : (ct->destination_nat ? 2 : 0);
+    if (existing.binding.nat != nat)
+        return;
+    if (nat) {
+        size_t addr_len = ct->original.family == AF_INET6 ? 16 : 4;
+        const uint8_t *addr = nat == 1 ? ct->response.dst : ct->response.src;
+        uint16_t port = htons(nat == 1 ? ct->response.dst_port : ct->response.src_port);
+        if (existing.binding.port != port || memcmp(existing.binding.address, addr, addr_len))
+            return;
+    }
+    (void)bpf_map_delete_elem(backend->mirror_map, &mkey);
+}
+
+void tc_backend_forget_mirror(struct tc_backend *backend, const struct conntrack_result *ct)
+{
+    clear_mirror_mark(backend, ct, true);
 }
 
 int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *ct,
@@ -637,24 +724,37 @@ int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *
         return -1;
     }
     const bool mirrored = (dscp & tc_mirror_flag) != 0;
-    const unsigned int raw_dscp = dscp & ~(unsigned int)tc_mirror_flag;
-    struct decision decision = { .expires_ns = expires_ns, .connection_id = ct->id,
-                                 .observe = raw_dscp == tc_observe,
-                                 .dscp = raw_dscp == tc_observe ? 0 : raw_dscp,
-                                 .mirrored = mirrored ? 1 : 0,
-                                 .preserve = preserve };
+    const bool mirror_from_reply = mirrored && (dscp & tc_mirror_reply_flag) != 0;
+    const unsigned int raw_dscp = mirrored ? (dscp & 63u) : dscp;
+    /* Stock maps copy only the action prefix. One serial per enhanced
+     * publication pairs the keys even when a numeric conntrack ID repeats. */
+    struct ct_decision decision = { .action = {
+        .expires_ns = expires_ns, .connection_id = ct->id, .observe = raw_dscp == tc_observe,
+        .dscp = raw_dscp == tc_observe ? 0 : raw_dscp, .mirrored = mirrored
+    }};
+    if (expires_ns && !backend->early_reason)
+        decision.publication = ++backend->publication;
     for (unsigned int i = 0; i < count; ++i) {
-        int rc = expires_ns ? bpf_map_update_elem(backend->map, &keys[i], &decision, BPF_ANY)
-                            : remove_decision(backend->map, &keys[i], ct->id);
+        if (decision.publication)
+            decision.binding = binding_for(ct, keys, i);
+        /* Enhanced mirrors need both keys under one publication so an observed
+         * CT gap on the source also retires the opposite action. Preserve every
+         * source codepoint. Stock has no CT validation and needs no source key. */
+        const bool source = mirrored && key_is_reply(ct, i) == mirror_from_reply;
+        decision.action.preserve = source ? UINT64_MAX : preserve;
+        const bool install = expires_ns && (!source || decision.publication);
+        int rc = install ? bpf_map_update_elem(backend->map, &keys[i], &decision, BPF_ANY)
+                         : remove_decision(backend, ct, keys, i);
         if (!rc)
             continue;
         int error = errno;
         /* Fail open instead of leaving half of a verdict installed. */
         for (unsigned int j = 0; j < count; ++j)
-            (void)remove_decision(backend->map, &keys[j], ct->id);
+            (void)remove_decision(backend, ct, keys, j);
         errno = error;
         return -1;
     }
+    clear_mirror_mark(backend, ct, !expires_ns);
     return 0;
 }
 
@@ -663,6 +763,7 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
 {
     struct flow_key keys[max_keys];
     unsigned int count = wire_keys(backend, ct, keys);
+    clear_mirror_mark(backend, ct, true);
     /* After NAT teardown only the original LAN ingress key of SNAT still
      * identifies the original client. A translated port can be reassigned. */
     unsigned int keep = ct->destination_nat ? 0 :
@@ -674,18 +775,21 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
         keep = 0;
     }
     int retained = 0;
+    uint64_t publication = keep && !backend->early_reason ? ++backend->publication : 0;
     for (unsigned int i = 0; i < count; ++i) {
-        struct decision previous;
-        if (bpf_map_lookup_elem(backend->map, &keys[i], &previous)) {
-            if (errno == ENOENT)
-                continue;
+        struct ct_decision previous;
+        int owned = owned_decision(backend, ct, keys, i, &previous);
+        if (owned < 0)
             goto fail;
-        }
-        if (previous.connection_id != ct->id)
+        if (!owned)
             continue;
         if (i < keep) {
-            previous.expires_ns = expires_ns;
-            previous.grace = 1;
+            previous.action.expires_ns = expires_ns;
+            previous.action.grace = 1;
+            /* A late DESTROY can still authorize deliberate retention after
+             * the live publication has been retired on the packet path. */
+            if (!backend->early_reason)
+                previous.publication = publication;
             if (bpf_map_update_elem(backend->map, &keys[i], &previous, BPF_EXIST))
                 goto fail;
             retained = 1;
@@ -698,7 +802,7 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
 fail:;
     int error = errno;
     for (unsigned int i = 0; i < count; ++i)
-        (void)remove_decision(backend->map, &keys[i], ct->id);
+        (void)remove_decision(backend, ct, keys, i);
     errno = error;
     return -1;
 }
@@ -726,6 +830,13 @@ struct tc_backend *tc_backend_open(const char *object, const char *wan, const st
     errno = ENOTSUP;
     return 0;
 }
+int tc_backend_publish(struct tc_backend *backend, const struct policy *policy,
+                       const unsigned char *capture_mac)
+{
+    (void)backend; (void)policy; (void)capture_mac;
+    errno = ENOTSUP;
+    return -1;
+}
 void tc_backend_close(struct tc_backend *backend) { (void)backend; }
 bool tc_backend_ready(struct tc_backend *backend) { (void)backend; return false; }
 int tc_backend_write(struct tc_backend *backend, const struct conntrack_result *ct,
@@ -741,5 +852,9 @@ int tc_backend_retain(struct tc_backend *backend, const struct conntrack_result 
     (void)backend; (void)ct; (void)expires_ns;
     errno = ENOTSUP;
     return -1;
+}
+void tc_backend_forget_mirror(struct tc_backend *backend, const struct conntrack_result *ct)
+{
+    (void)backend; (void)ct;
 }
 #endif

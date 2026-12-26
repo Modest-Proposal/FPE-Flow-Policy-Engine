@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+User=fpe-web
+Group=fpe-web
+SupplementaryGroups=fpe
 # Default binds loopback only. For LAN/remote access, pass --auth-file or set
 # FPE_WEB_TOKEN / FPE_WEB_AUTH_USER+FPE_WEB_AUTH_PASS and --tls-cert/--tls-key
 # via a systemd drop-in (`systemctl edit fpe-web`).
@@ -13,7 +16,8 @@ ExecStart=/usr/sbin/fpe-web \
   --flow-socket /run/fpe-native/flows.sock \
   --status-file /run/fpe-native/enforcement.json \
   --policy /etc/fpe/policy.json \
-  --resources-dir /usr/share/fpe/web/resources
+  --resources-dir /usr/share/fpe/web/resources \
+  --reload-cmd "systemctl restart fped.service"
 Restart=on-failure
 RestartSec=3
 

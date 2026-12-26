@@ -3,8 +3,40 @@ package queues
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestRunTCJSONLimit(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-tc")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '[{\"kind\":\"cake\"}]'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := runTCJSON(script, nil, 64); len(got) != 1 {
+		t.Fatalf("expected 1 parsed item, got %+v", got)
+	}
+	if got := runTCJSON(script, nil, 8); got != nil {
+		t.Fatalf("expected nil for oversized stdout, got %+v", got)
+	}
+
+	// Oversized output exceeding pipe buffer must cancel promptly instead of waiting for tcTimeout.
+	flood := filepath.Join(dir, "flood-tc")
+	payload := strings.Repeat("x", 128*1024)
+	if err := os.WriteFile(flood, []byte("#!/bin/sh\nprintf '%s' '"+payload+"'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if got := runTCJSON(flood, nil, 8); got != nil {
+		t.Fatalf("expected nil for pipe-filling stdout, got %+v", got)
+	}
+	if elapsed := time.Since(start); elapsed >= tcTimeout/2 {
+		t.Fatalf("oversized runTCJSON stalled for %v (limit %v)", elapsed, tcTimeout)
+	}
+}
 
 func TestSummarizeCakeAndRedirect(t *testing.T) {
 	rawQdiscs := `[

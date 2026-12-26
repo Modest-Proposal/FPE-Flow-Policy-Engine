@@ -26,9 +26,9 @@ assert(rpcSrc.includes("if (!uci.get('fpe', 'main', 'native_capture'))") &&
 	rpcSrc.includes("candidate.native_capture_side = 'lan';"),
 	'saveSettings must auto-derive native_capture from tc_upload[0] and default native_capture_side to lan when unset');
 
-// 3. #294: markingInterfaces L3 WAN (512 / 65534) vs Ethernet-only LAN/capture contract
-assert(rpcSrc.includes("kind == '512' || kind == '65534'"),
-	'markingInterfaces must allow ARPHRD_PPP (512) and ARPHRD_NONE (65534) for WAN download marking');
+// 3. #294/#331: markingInterfaces L3 WAN (512 / 519 / 65534) vs Ethernet-only LAN/capture contract
+assert(rpcSrc.includes("kind == '512' || kind == '519' || kind == '65534'"),
+	'markingInterfaces must allow ARPHRD_PPP (512), ARPHRD_RAWIP (519), and ARPHRD_NONE (65534) for WAN download marking');
 assert(rpcSrc.includes("function captureInterfaces(uci, selected)") &&
 	rpcSrc.includes("const kind = tcDeviceType(device.name);"),
 	'captureInterfaces must filter out non-Ethernet L3 devices');

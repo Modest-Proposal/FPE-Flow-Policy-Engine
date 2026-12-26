@@ -567,6 +567,13 @@ function build(view, flow, draft, options = {}) {
 		}
 		renderConditions(); persistDraft(); result.textContent = '';
 	}
+	function normalizeWhen(list, defaultMatch) {
+		return list.map(({negate, group, ...c})=>({
+			...c,
+			...(Array.isArray(group) ? {group:normalizeWhen(group,'all')} : {}),
+			join:c.join || (defaultMatch==='any' ? (negate ? 'or_not' : 'or') : (negate ? 'not' : 'and'))
+		}));
+	}
 	function edit(i, trigger) {
 		const r = rules[i];
 		if (draftActive) {
@@ -582,7 +589,7 @@ function build(view, flow, draft, options = {}) {
 		retainSeconds.value=r.retain_seconds ?? (r.retain===true ? '' : '15');
 		action.onchange(); preserve.value=Array.isArray(r.preserve)?r.preserve.join(', '):r.preserve||'';
 		formBox.open = true;
-		conditions = structuredClone(r.when).map(({negate,...c})=>({...c,join:c.join || (r.match === 'any' ? (negate ? 'or_not' : 'or') : (negate ? 'not' : 'and'))}));
+		conditions = normalizeWhen(structuredClone(r.when), r.match);
 		renderConditions(); persistDraft(); result.textContent = 'Editing ' + r.name;
 		showStep(0,true);
 	}
@@ -911,7 +918,10 @@ function build(view, flow, draft, options = {}) {
 				organization?.update(rules,renamed);
 				renderRules();reviewer.update(rules);
 			}
-			result.textContent=saved.applied?'Rules saved and applied on the router.':saved.running?'Rules saved. FPE could not reload.':'Rules saved. FPE is stopped.';
+			const activated = saved.activated ?? saved.applied;
+			result.textContent = activated ? 'Rules saved and applied on the router.' :
+				saved.activation_error ? 'Rules saved on disk, but live activation failed: ' + saved.activation_error :
+				saved.running ? 'Rules saved. FPE could not reload.' : 'Rules saved. FPE is stopped.';
 		} finally { saving=false; }
 	}
 	function editedRule() {
@@ -1267,7 +1277,7 @@ function build(view, flow, draft, options = {}) {
 		renderTagChoices();
 		setSample(flow);
 		if (filterOnly && Array.isArray(options.expression?.when)) {
-			conditions=structuredClone(options.expression.when);
+			conditions=normalizeWhen(structuredClone(options.expression.when),options.expression.match||'all');
 			renderConditions();
 		} else if (!restoreDraft()) reset();
 		if (!filterOnly) beginDraft();
@@ -1366,7 +1376,7 @@ function build(view, flow, draft, options = {}) {
 		...(organization?[organization.panel]:[]),
 		ruleToolbar,tagControls,starterBox,ruleList,rulePager,priorityStatus,audit.panel,conflictBox,
 		formBox,result,policyTools,reviewer.panel);
-	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=41')}),pageHeading,nav,editor,devicePage,help);
+	view.append(E('link',{rel:'stylesheet',href:L.resource('fpe', 'fpe.css', '?v=42')}),pageHeading,nav,editor,devicePage,help);
 	organization?.update(rules);
 	setSample(flow);renderConditions();renderRules();show();enforcementState();
 	result.textContent=savedPolicy.error;

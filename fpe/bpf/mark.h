@@ -28,10 +28,26 @@ struct decision {
     __u8 dscp, observe, grace, mirrored;
 };
 
+/* Enhanced ingress only. The remote endpoint is common to both wire keys.
+ * Keep the opposite local endpoint for translation checks and withdrawal. */
+struct ct_binding {
+    __be32 address[4];
+    __be16 port;
+    __u8 reply, nat;
+};
+
+struct ct_decision {
+    struct decision action;
+    __u64 publication;
+    struct ct_binding binding;
+};
+
 struct mirror_entry {
     __u64 expires_ns;
+    struct ct_binding binding;
     __u8 dscp;
-    __u8 padding[7];
+    __u8 source_wan; /* 0 = latched on FPE_LAN_SCOPE, 1 = latched on FPE_WAN_SCOPE */
+    __u8 padding[2];
 };
 
 #endif

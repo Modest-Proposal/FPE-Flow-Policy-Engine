@@ -27,10 +27,12 @@ def check_object(obj):
 
 
 build = Path(sys.argv[1]).resolve()
-for name in ("fpe-mark.bpf.o", "fpe-pair.bpf.o"):
-    check_object(build / name)
+check_object(build / "fpe-mark.bpf.o")
+if sys.argv[2:] == ["--marker-only"]:
+    sys.exit(0)
+check_object(build / "fpe-pair.bpf.o")
 if sys.argv[2:] != ["--objects-only"]:
     tests = Path(__file__).resolve().parent
     subprocess.run(["unshare", "--mount", "--net", sys.executable, tests / "native-lifecycle.py",
                     build / "fped", build / "fpe-mark.bpf.o",
-                    tests.parent / "experimental/libndpi-offline/runtime-policy.json", "--stock"], check=True)
+                    tests / "fixtures/runtime-policy.json", "--stock"], check=True)

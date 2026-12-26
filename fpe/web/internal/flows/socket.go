@@ -21,9 +21,9 @@ const (
 
 var (
 	reInstance = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	reCursor   = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-zA-Z_-]{1,64}$`)
-	reFlowID   = regexp.MustCompile(`^(?:[0-7]:)?[0-9]{1,20}$`)
-	reIP       = regexp.MustCompile(`^[0-9a-fA-F:.]{2,45}$`)
+	reCursor   = regexp.MustCompile(`^[0-9a-f]{32}-[0-9]{1,20}$`)
+	reFlowID   = regexp.MustCompile(`^(?:[0-7]:)?[1-9][0-9]{0,19}$`)
+	reIP       = regexp.MustCompile(`^[0-9a-fA-F:.]{1,45}$`)
 )
 
 // Client queries fped's native AF_UNIX SOCK_SEQPACKET flow query socket.
@@ -38,9 +38,9 @@ type DetailKey struct {
 	ID              string `json:"id"`
 	SourceIP        string `json:"source_ip"`
 	DestinationIP   string `json:"destination_ip"`
-	SourcePort      int    `json:"source_port"`
-	DestinationPort int    `json:"destination_port"`
-	IPProtocol      int    `json:"ip_protocol"`
+	SourcePort      *int   `json:"source_port"`
+	DestinationPort *int   `json:"destination_port"`
+	IPProtocol      *int   `json:"ip_protocol"`
 	VLAN            *int   `json:"vlan"`
 }
 
@@ -133,9 +133,54 @@ func (c Client) Page(cursor, feed string, projection bool) map[string]any {
 		return map[string]any{"source": "native", "state": failState}
 	}
 	if errStr, ok := reply["error"].(string); ok && errStr != "" {
-		return map[string]any{"source": "native", "state": mapErrorState(errStr)}
+		return map[string]any{"source": "native", "state": mapErrorState(errStr, false)}
+	}
+	if !validPageReply(reply, projection) {
+		return map[string]any{"source": "native", "state": "invalid_reply"}
 	}
 	return map[string]any{"source": "native", "state": "ready", "page": reply}
+}
+
+func validCursorToken(token string) bool {
+	return len(token) <= 53 && reCursor.MatchString(token)
+}
+
+func validPageReply(page map[string]any, projection bool) bool {
+	proj, hasProj := page["projection"]
+	if projection {
+		pf, ok := proj.(float64)
+		if !ok || pf != 1 {
+			return false
+		}
+	} else if hasProj && proj != nil {
+		return false
+	}
+	flowList, ok := page["flows"].([]any)
+	maxFlows := 16
+	if projection {
+		maxFlows = 64
+	}
+	if !ok || len(flowList) > maxFlows {
+		return false
+	}
+	if _, ok := page["device"].(string); !ok {
+		return false
+	}
+	side, ok := page["capture_side"].(string)
+	if !ok || (side != "lan" && side != "wan") {
+		return false
+	}
+	inst, ok := page["instance"].(string)
+	if !ok || !reInstance.MatchString(inst) {
+		return false
+	}
+	if cursorVal, hasCursor := page["cursor"]; hasCursor && cursorVal != nil {
+		cs, ok := cursorVal.(string)
+		if !ok || !validCursorToken(cs) {
+			return false
+		}
+	}
+	return true
 }
 
 // Detail fetches full inspection details for a single flow.
@@ -144,18 +189,18 @@ func (c Client) Detail(key DetailKey, feed string) map[string]any {
 		feed = "active"
 	}
 	if !reInstance.MatchString(key.Instance) ||
-		!reFlowID.MatchString(key.ID) ||
+		len(key.ID) > 22 || !reFlowID.MatchString(key.ID) ||
 		!reIP.MatchString(key.SourceIP) ||
 		!reIP.MatchString(key.DestinationIP) ||
-		key.SourcePort < 0 || key.SourcePort > 65535 ||
-		key.DestinationPort < 0 || key.DestinationPort > 65535 ||
-		key.IPProtocol < 0 || key.IPProtocol > 255 {
-		return map[string]any{"source": "native", "state": "invalid_key"}
+		key.SourcePort == nil || *key.SourcePort < 0 || *key.SourcePort > 65535 ||
+		key.DestinationPort == nil || *key.DestinationPort < 0 || *key.DestinationPort > 65535 ||
+		key.IPProtocol == nil || (*key.IPProtocol != 6 && *key.IPProtocol != 17) {
+		return map[string]any{"source": "native", "state": "invalid_selection"}
 	}
 	vlan := "-"
 	if key.VLAN != nil {
 		if *key.VLAN < 0 || *key.VLAN > 4095 {
-			return map[string]any{"source": "native", "state": "invalid_key"}
+			return map[string]any{"source": "native", "state": "invalid_selection"}
 		}
 		vlan = strconv.Itoa(*key.VLAN)
 	}
@@ -165,32 +210,47 @@ func (c Client) Detail(key DetailKey, feed string) map[string]any {
 	}
 	cmd := fmt.Sprintf("%s %s %s %s %s %d %d %d %s",
 		verb, key.Instance, key.ID, key.SourceIP, key.DestinationIP,
-		key.SourcePort, key.DestinationPort, key.IPProtocol, vlan)
+		*key.SourcePort, *key.DestinationPort, *key.IPProtocol, vlan)
 
 	reply, failState := c.request(cmd)
 	if failState != "" {
 		return map[string]any{"source": "native", "state": failState}
 	}
 	if errStr, ok := reply["error"].(string); ok && errStr != "" {
-		return map[string]any{"source": "native", "state": mapErrorState(errStr)}
+		return map[string]any{"source": "native", "state": mapErrorState(errStr, true)}
 	}
-	if flow, ok := reply["flow"]; ok {
-		return map[string]any{"source": "native", "state": "ready", "flow": flow}
+	inst, okInst := reply["instance"].(string)
+	flow, okFlow := reply["flow"].(map[string]any)
+	if !okInst || inst != key.Instance || !okFlow || flow == nil {
+		return map[string]any{"source": "native", "state": "invalid_reply"}
 	}
-	return map[string]any{"source": "native", "state": "ready", "detail": reply}
+	flowID, okID := flow["id"].(string)
+	if !okID || flowID != key.ID {
+		return map[string]any{"source": "native", "state": "invalid_reply"}
+	}
+	return map[string]any{"source": "native", "state": "ready", "flow": flow}
 }
 
-func mapErrorState(errStr string) string {
+func mapErrorState(errStr string, detail bool) string {
 	switch strings.ToLower(strings.TrimSpace(errStr)) {
 	case "stale_cursor", "invalid_cursor", "expired_cursor":
+		if detail {
+			return "unavailable"
+		}
 		return "stale_cursor"
+	case "flow_gone":
+		if detail {
+			return "flow_gone"
+		}
+		return "unavailable"
 	case "stale_instance":
-		return "stale_instance"
-	case "not_found", "missing":
-		return "not_found"
+		if detail {
+			return "stale_instance"
+		}
+		return "unavailable"
 	case "disabled":
 		return "disabled"
-	case "unsupported", "unknown_command":
+	case "bad_request", "unsupported", "unknown_command":
 		return "unsupported"
 	default:
 		return "unavailable"

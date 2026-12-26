@@ -12,7 +12,7 @@ struct native_flow_key;
 struct native_evidence;
 struct json_object;
 typedef int (*native_parallel_apply)(void *, const struct conntrack_result *,
-                                     enum enforcement_event, const struct rule *, uint8_t);
+                                     enum enforcement_event, const struct rule *, uint8_t, bool);
 
 int native_parallel_check(const char *selector);
 struct native_parallel *native_parallel_start(const char *device, const char *selector,
@@ -25,11 +25,9 @@ struct native_parallel *native_parallel_start(const char *device, const char *se
 int native_parallel_step(struct native_parallel *parallel, native_parallel_apply apply, void *context, struct native_query *query, bool sampling);
 bool native_parallel_recent_enabled(const struct native_parallel *parallel);
 bool native_parallel_recent_oom(const struct native_parallel *parallel);
-int native_parallel_page(struct native_parallel *parallel, bool start, struct json_object *rows);
 int native_parallel_page_feed(struct native_parallel *parallel, bool start, bool recent, bool projection,
                               struct json_object *rows);
 int native_parallel_page_collect(struct native_parallel *parallel, struct json_object *rows);
-int native_parallel_detail(struct native_parallel *parallel, unsigned owner, const struct native_flow_key *key);
 int native_parallel_detail_feed(struct native_parallel *parallel, unsigned owner, const struct native_flow_key *key, bool recent);
 int native_parallel_detail_collect(struct native_parallel *parallel, struct json_object *rows, unsigned owner);
 void native_parallel_request_sample(struct native_parallel *parallel);

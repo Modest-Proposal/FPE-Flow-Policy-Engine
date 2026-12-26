@@ -1,4 +1,4 @@
-// Compile with src/flowpolicy/policy.c and json-c. See fpe/design/ordered-policy-preview.md.
+// Compile with src/flowpolicy/policy.c and json-c.
 #include "policy.h"
 #include <stdio.h>
 #include <stdlib.h>

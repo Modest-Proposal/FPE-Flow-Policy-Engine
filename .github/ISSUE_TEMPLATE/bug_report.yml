@@ -30,19 +30,31 @@ body:
       options:
         - "Yes — software & hardware flow offloading are OFF"
         - "No — offloading is currently ON"
+        - "Unknown / install or startup failed before checking"
         - "Not applicable (standalone Linux)"
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Sanitized Diagnostics & Logs
-      description: "Paste output of `logread | grep -i fpe | tail -n 30` and `ubus call luci.fpe metrics` (or `/var/run/fpe-native/enforcement.json`). Please redact private IPs/MACs if needed."
+      label: Sanitized Diagnostics & Logs (optional)
+      description: "Optional — if FPE did not install or start, leave this blank and paste the failing command or error instead. If attaching logs (`logread | grep -i fpe | tail -n 30`, `ubus call luci.fpe metrics`, or `/var/run/fpe-native/enforcement.json`), redact first using the checklist below. Need help capturing logs safely? Just mention it and we will walk you through it."
       render: shell
     validations:
-      required: true
+      required: false
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Privacy & Redaction Checklist
+      options:
+        - label: "Removed public/WAN IP addresses and personal hostnames"
+          required: false
+        - label: "Removed passwords, API tokens, Wi-Fi SSIDs, and private keys"
+          required: false
+        - label: "No raw packet captures (PCAPs) or unsanitized router backups attached"
+          required: false
   - type: textarea
     id: repro
     attributes:
-      label: Steps to Reproduce
+      label: Steps to Reproduce (optional)
       placeholder: "1. ...\n2. ..."

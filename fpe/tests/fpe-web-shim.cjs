@@ -293,17 +293,19 @@ function mockRPC(object, method) {
 				cake_mq: [], other_qdiscs: ['fq_codel', 'mq'], topology_partial: false, queues_truncated: false
 			};
 		}
-		case 'settings':
+	case 'settings':
 			return {
 				config: { fpe: { enabled: '1', wan: '', wan_hint: '', zone: '0', flow_limit: '8192', mark_ttl: '300', retention: '1', retention_seconds: '15', backend: 'tc-bpf' } },
 				state: {
 					fpe: {
+						standalone: true,
 						installed: true, running: true, boot: false, limits: true, tc_interfaces: false,
 						runtime: {
+							standalone: true,
 							configured: {
 								dpi_source: 'native', native_capture: 'br-lan', native_capture_side: 'lan',
-								native_conntrack_mode: 'standard', early_marking: '0', strict_wash: '0',
-								native_workers: '1', native_ring_blocks: '', native_ring_retire_ms: '',
+								native_conntrack_mode: 'standard', early_marking: '0', strict_wash: '0', dscp_mirror: '0',
+								native_workers: '4', native_ring_blocks: '64', native_ring_retire_ms: '4',
 								native_worker_cpus: '', native_writer_cpus: '', native_flow_query: '1',
 								native_evidence: '0', native_recent_flows: '0', native_recent_ttl: '300', live_source: 'native'
 							},
@@ -341,7 +343,7 @@ function mockRPC(object, method) {
 	}
 }
 
-async function testRoute(pathname, expectedHeading) {
+async function testRoute(pathname, expectedHeading, mockOverride = null) {
 	const errors = [];
 	const rpcCalls = [];
 	const timers = [];
@@ -407,6 +409,7 @@ async function testRoute(pathname, expectedHeading) {
 		URL,
 		URLSearchParams,
 		Blob: class Blob { constructor(parts, opts) { this.parts = parts; this.opts = opts; } },
+		structuredClone: v => JSON.parse(JSON.stringify(v)),
 		crypto: { getRandomValues: arr => arr.fill(1) },
 		Event: class Event { constructor(type) { this.type = type; } },
 		CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
@@ -437,7 +440,7 @@ async function testRoute(pathname, expectedHeading) {
 				assert.strictEqual(opts.headers?.['X-FPE-RPC'], '1', 'RPC must send X-FPE-RPC: 1');
 				const payload = JSON.parse(opts.body);
 				rpcCalls.push(`${payload.object}:${payload.method}`);
-				const res = mockRPC(payload.object, payload.method);
+				const res = (mockOverride && mockOverride(payload.object, payload.method)) || mockRPC(payload.object, payload.method);
 				return { ok: true, status: 200, json: async () => res, text: async () => JSON.stringify(res) };
 			}
 			if (url.startsWith('/luci-static/resources/')) {
@@ -475,7 +478,7 @@ async function testRoute(pathname, expectedHeading) {
 	for (const href of navHrefs) {
 		assert(href && !href.startsWith('/admin/'), `${pathname}: unmapped LuCI nav href "${href}"`);
 	}
-	return { rpcCalls, renderedText, navHrefs, main };
+	return { rpcCalls, renderedText, navHrefs, main, sessionStorage: sandbox.sessionStorage };
 }
 
 async function main() {
@@ -515,12 +518,277 @@ async function main() {
 	const settings = await testRoute('/settings', 'FPE Settings');
 	assert(settings.rpcCalls.includes('luci.fpe:settings'), 'Settings must call luci.fpe:settings');
 	assert(settings.renderedText.includes('CAKE DSCP wash is active on ifb4eth0'), 'Settings must render System Readiness banner');
-	assert(settings.renderedText.includes('Hardware Performance Profile'), 'Settings must render Hardware Performance Profile presets');
-	assert(settings.renderedText.includes('Compact Router') && settings.renderedText.includes('Performance Router') && settings.renderedText.includes('Multi-Gig Appliance'),
-		'Settings must render all 3 hardware profile tiers');
-	assert(settings.renderedText.includes('FPE DPI runtime'), 'Settings must expose FPE DPI runtime panel without hiding behind Advanced mode');
+	assert(settings.renderedText.includes('Standalone Linux mode (read-only engine settings)'), 'Standalone fpe-web must label Settings read-only');
+	assert(!settings.renderedText.includes('Hardware Performance Profile'), 'Standalone fpe-web must not show UCI Hardware Performance Profile write cards');
+	assert(settings.renderedText.includes('FPE DPI runtime (read-only)'), 'Standalone fpe-web must expose read-only FPE DPI runtime panel');
+	assert.strictEqual(settings.main.querySelector('.fpe-classic-only .fpe-settings-services'), null,
+		'Standalone fpe-web must not render Classic OpenWrt service controls');
 
-	console.log('fpe-web luci-shim.js runtime harness passed across all 4 views (liveflows, rules, queues, settings).');
+	// Standalone stopped-daemon Live Flows onboarding banner (#333)
+	const liveStopped = await testRoute('/', 'Live Flows', (obj, method) => {
+		if (obj === 'luci.fpe' && method === 'settings') {
+			const s = mockRPC(obj, method);
+			s.state.fpe.running = false;
+			return s;
+		}
+		return null;
+	});
+	assert(liveStopped.renderedText.includes('systemctl start fped.service'),
+		'Stopped standalone Live Flows must guide user to systemctl start fped.service');
+	assert(!liveStopped.renderedText.includes('Finish FPE setup') &&
+		!liveStopped.renderedText.includes('Enable & Start FPE') &&
+		!liveStopped.renderedText.includes('Start FPE'),
+		'Stopped standalone Live Flows must not show OpenWrt procd setup/start controls');
+
+	// Live Rule Review crash regression (#333) and workspace nested negate normalization (#333)
+	await testReviewAndNestedNegate();
+
+	// Verify OpenWrt Hardware Performance Profile staging, policy neutrality, CPU mismatch gate, and single atomic RPC
+	await testOpenWrtHardwarePreset();
+
+	console.log('fpe-web luci-shim.js runtime harness passed across all 4 views (liveflows, rules, queues, settings), review.js, nested negate, and OpenWrt preset staging.');
+}
+
+async function testReviewAndNestedNegate() {
+	const loadMod = (rel, deps, extraGlobals = {}) => {
+		const src = fs.readFileSync(path.join(resourcesRoot, rel), 'utf8');
+		const reqs = [];
+		const body = src.replace(/'require\s+([^']+)'\s*;/g, (_, spec) => {
+			const parts = spec.trim().split(/\s+as\s+/);
+			const mod = parts[0].trim();
+			const alias = (parts[1] || mod.split('.').pop()).trim();
+			reqs.push({ mod, alias });
+			return '';
+		});
+		const E = (tag, attrs, children) => {
+			if (attrs != null && (typeof attrs !== 'object' || attrs instanceof FakeNode || Array.isArray(attrs))) {
+				children = attrs;
+				attrs = null;
+			}
+			const el = new FakeNode(1, tag);
+			if (attrs) {
+				for (const [k, v] of Object.entries(attrs)) {
+					if (v == null || v === false) continue;
+					if (typeof v === 'function') el.addEventListener(k, v);
+					else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'open') el[k] = Boolean(v);
+					else el.setAttribute(k, String(v));
+				}
+			}
+			const add = c => {
+				if (c == null || c === false) return;
+				if (Array.isArray(c)) c.forEach(add);
+				else if (c instanceof FakeNode) el.appendChild(c);
+				else el.append(String(c));
+			};
+			add(children);
+			return el;
+		};
+		const fn = vm.runInNewContext(`(function(${reqs.map(r => r.alias).join(',')}, E, L, _) {\n${body}\n})`, {
+			Object, Array, Number, Boolean, Math, JSON, Date, Promise, Error, RegExp, Map, Set, TextEncoder, Uint8Array,
+			console, structuredClone: v => JSON.parse(JSON.stringify(v)),
+			document: { createTextNode: t => { const n = new FakeNode(3); n._text = String(t); return n; }, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+			window: { addEventListener() {}, removeEventListener() {}, location: { assign() {} } },
+			requestAnimationFrame: fn => fn(),
+			setTimeout, clearTimeout,
+			...extraGlobals
+		});
+		return fn(...reqs.map(r => deps[r.mod]), E, { resource: (...p) => '/' + p.join('/'), url: (...p) => '/' + p.join('/') }, s => s);
+	};
+
+	const policyMod = loadMod('fpe/policy.js', { baseclass: { extend: v => v } });
+	const flowrulesMod = loadMod('fpe/flowrules.js', { baseclass: { extend: v => v }, 'fpe.policy': policyMod });
+	const testRule = { name: 'Voice', priority: 10, dscp: 46, match: 'all', when: [{ path: '/category', op: 'ieq', value: 'VoIP' }] };
+	const sampleFlow = { digest: 'd1', classification: 'detected', category: 'VoIP', app_name: 'Zoom', device: '02:00:00:00:00:01', stored_dscp: 46 };
+	const reviewMod = loadMod('fpe/review.js', {
+		baseclass: { extend: v => v },
+		poll: { add() {} },
+		'fpe.provider': {
+			reviewFlows: async () => ({ agent_connected: true, offset: 0, total: 1, truncated: false, flows: [sampleFlow] }),
+			decision: () => ({ winner: 'Voice', action: 'would_mark', dscp: 46 })
+		},
+		'fpe.flowrules': flowrulesMod,
+		'fpe.preferences': { read: () => ({}), save() {}, defaults: () => new FakeNode(1, 'div') }
+	});
+	const sampled = [];
+	const rv = reviewMod.create((f, m) => sampled.push({ f, m }), node => node.path);
+	const rootWrap = new FakeNode(1, 'div');
+	rootWrap._isRoot = true;
+	rootWrap.appendChild(rv.panel);
+	rv.open('Voice', [testRule], false);
+	await new Promise(r => setImmediate(r));
+	await new Promise(r => setImmediate(r));
+	const statusText = rv.panel.querySelector('[role="status"]').textContent;
+	assert.strictEqual(statusText, 'Retained flows 1–1 of 1 · 1 full, 0 partial on this page.',
+		`review.js must render cleanly without ReferenceError, got: ${statusText}`);
+	assert.strictEqual(sampled.length, 1, 'review.js must auto-sample first full match');
+
+	// Verify workspace.js recursively normalizes nested { negate, ...c } -> join when editing a rule
+	const nestedPolicy = [{
+		name: 'NestedNeg', priority: 10, dscp: 26, match: 'all',
+		when: [{
+			negate: true,
+			group: [{ path: '/category', op: 'ieq', value: 'Ads', negate: true }]
+		}]
+	}];
+	const wsRules = await testRoute('/rules', 'Rules', (obj, method) => {
+		if (obj === 'luci.fpe' && method === 'policy') {
+			const pol = JSON.stringify({ version: 2, rules: nestedPolicy });
+			return { policy: pol, revision: pol };
+		}
+		return null;
+	});
+	assert(wsRules.renderedText.includes('NestedNeg'), 'Rules must render NestedNeg');
+	const editBtn = wsRules.main.querySelectorAll('button').find(b => b.textContent === 'Edit');
+	assert(editBtn, 'Rules must render Edit button for NestedNeg');
+	editBtn.click();
+	const connectors = wsRules.main.querySelectorAll('select').filter(s => (s.getAttribute('aria-label') || '').startsWith('Connector for '));
+	assert.strictEqual(connectors.length, 2, 'Expected 2 condition connectors (outer group + nested leaf)');
+	for (const sel of connectors) {
+		assert.strictEqual(sel.value, 'not', `Expected connector value 'not' for ${sel.getAttribute('aria-label')}, got '${sel.value}'`);
+	}
+	const rawDraft = wsRules.sessionStorage.getItem('fpe-rules-draft');
+	assert(rawDraft, 'Editing rule must persist draft in sessionStorage');
+	assert(!rawDraft.includes('"negate"'), `Persisted draft must not contain negate keys: ${rawDraft}`);
+	const parsedDraft = JSON.parse(rawDraft);
+	assert.strictEqual(parsedDraft.conditions[0].join, 'not', 'Outer group must normalize negate -> join: "not"');
+	assert.strictEqual(parsedDraft.conditions[0].group[0].join, 'not', 'Nested child must normalize negate -> join: "not"');
+}
+
+async function testOpenWrtHardwarePreset() {
+	const writes = [];
+	const notes = [];
+	const loadMod = (rel, deps) => {
+		const src = fs.readFileSync(path.join(resourcesRoot, rel), 'utf8');
+		const reqs = [];
+		const body = src.replace(/'require\s+([^']+)'\s*;/g, (_, spec) => {
+			const parts = spec.trim().split(/\s+as\s+/);
+			const mod = parts[0].trim();
+			const alias = (parts[1] || mod.split('.').pop()).trim();
+			reqs.push({ mod, alias });
+			return '';
+		});
+		const fn = vm.runInNewContext(`String.prototype.format = function(...args){let i=0;return this.replace(/%[ds]/g,()=>String(args[i++]));};\n(function(${reqs.map(r => r.alias).join(',')}, E, L, _) {\n${body}\n})`, {
+			Object, Array, Number, Boolean, Math, JSON, Date, Promise, Error, RegExp, Map, Set,
+			console, document: { querySelectorAll: () => [], hidden: false, addEventListener() {}, removeEventListener() {} },
+			window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) },
+			localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+			CustomEvent: class CustomEvent { constructor(t, i) { this.type = t; this.detail = i?.detail; } },
+			setTimeout, clearTimeout
+		});
+		const E = (tag, attrs, children) => {
+			if (attrs != null && (typeof attrs !== 'object' || attrs instanceof FakeNode || Array.isArray(attrs))) {
+				children = attrs;
+				attrs = null;
+			}
+			const el = new FakeNode(1, tag);
+			if (attrs) {
+				for (const [k, v] of Object.entries(attrs)) {
+					if (v == null || v === false) continue;
+					if (typeof v === 'function') el.addEventListener(k, v);
+					else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'open') el[k] = Boolean(v);
+					else el.setAttribute(k, String(v));
+				}
+			}
+			const add = c => {
+				if (c == null || c === false) return;
+				if (Array.isArray(c)) c.forEach(add);
+				else if (c instanceof FakeNode) el.appendChild(c);
+				else el.append(String(c));
+			};
+			add(children);
+			return el;
+		};
+		const L = { resource: (...p) => '/' + p.join('/'), url: (...p) => '/' + p.join('/') };
+		if (!String.prototype.format) {
+			String.prototype.format = function (...args) {
+				let i = 0;
+				return this.replace(/%[ds]/g, () => String(args[i++]));
+			};
+		}
+		return fn(...reqs.map(r => deps[r.mod]), E, L, s => s);
+	};
+
+	let failNext = false;
+	let running = false;
+	const settingsData = () => ({
+		config: { fpe: { enabled: '1', wan: 'eth1', zone: '0', flow_limit: '8192', mark_ttl: '300', retention: '0', retention_seconds: '45' } },
+		state: { fpe: {
+			standalone: false, installed: true, running, boot: false, limits: true, tc_interfaces: false,
+			runtime: {
+				standalone: false, supported: true, single: true, parallel: true, evidence_supported: true,
+				backend: 'tc-bpf', running_source: running ? 'native' : 'stopped', timestamp_supported: true,
+				conntrack_timestamp_state: 'enabled', conntrack_acct_state: 'enabled',
+				configured: {
+					dpi_source: 'native', native_capture: 'br-lan', native_capture_side: 'lan',
+					native_conntrack_mode: 'standard', early_marking: '0', strict_wash: '1', dscp_mirror: '0',
+					native_workers: '2', native_ring_blocks: '32', native_ring_retire_ms: '6',
+					native_worker_cpus: '1;2', native_writer_cpus: '0',
+					native_flow_query: '1', native_evidence: '0', native_recent_flows: '0', native_recent_ttl: '300'
+				},
+				effective: running ? { effective_workers: 2, configured_workers: 2, ring_blocks: 32, ring_retire_ms: 6, conntrack_effective_mode: 'standard', marking_mode: 'stock', btf_vmlinux: true, btf_nf_conntrack: true, kallsyms_available: true, writer: { effective_cpus: '0' }, owners: [{ worker: 0, effective_cpus: '1' }, { worker: 1, effective_cpus: '2' }] } : null,
+				marking: running ? { mode: 'stock', strict_wash: true, dscp_mirror: false, early_rules: 0, early_reason: 'disabled' } : null,
+				capture_interfaces: { defaultDevice: 'br-lan', options: { lan: [{ name: 'br-lan', present: true }] } }
+			}
+		} },
+		policy: { path: '/etc/fpe/policy.json', available: true },
+		readiness: {}
+	});
+	const view = loadMod('view/fpe/settings.js', {
+		view: { extend: o => o },
+		rpc: { declare: ({ method }) => async (component, values) => {
+			if (method === 'settings') return settingsData();
+			if (method === 'metrics') return { available: false };
+			if (method === 'save_settings') {
+				writes.push({ component, values });
+				if (failNext) return { error: 'rolled back', rolled_back: true, saved: false, applied: false, running: true };
+				return { ok: true, saved: true, applied: running, running };
+			}
+		} },
+		poll: { add() {} },
+		ui: { addNotification: (_t, body, kind) => notes.push({ text: body?.textContent || '', kind }) },
+		'fpe.workspace': { navigation: () => new FakeNode(1, 'nav'), ruleUrl: () => '/rules' },
+		'fpe.preferences': { defaults: () => new FakeNode(1, 'div'), rememberSection: (_p, _i, el) => el, getMode: () => 'basic', getTheme: () => 'light', getLayout: () => 'modern', applyUiState() {} },
+		'fpe.performance': { panel: () => new FakeNode(1, 'div') }
+	});
+	const root = view.render(settingsData());
+	const review = root.querySelector('[data-fpe-preset="multigig"]');
+	assert(review, 'OpenWrt Settings must render Review changes button for multigig preset');
+	review.click();
+	const stage = root.querySelector('.fpe-preset-stage');
+	assert(stage && !stage.hidden, 'Clicking Review changes must open staging diff panel');
+	assert(stage.textContent.includes('Incompatible worker CPU pinning detected'), 'Staging panel must warn about incompatible worker CPUs');
+	const confirmCheck = stage.querySelector('input');
+	const applyBtn = stage.querySelectorAll('button').find(b => b.textContent === 'Apply staged profile');
+	assert(applyBtn && applyBtn.disabled, 'Apply staged profile must stay disabled until incompatible CPU clearing is confirmed');
+	confirmCheck.checked = true;
+	confirmCheck.dispatchEvent({ type: 'change' });
+	assert(!applyBtn.disabled, 'Apply staged profile must enable after confirming CPU pinning clear');
+	applyBtn.click();
+	await new Promise(r => setImmediate(r));
+	await new Promise(r => setImmediate(r));
+	assert.strictEqual(writes.length, 1, 'Preset apply must send exactly ONE RPC');
+	assert.strictEqual(writes[0].component, 'hardware-preset');
+	assert.strictEqual(writes[0].values.strict_wash, undefined);
+	assert.strictEqual(writes[0].values.dscp_mirror, undefined);
+	assert.strictEqual(writes[0].values.retention, undefined);
+	assert.strictEqual(writes[0].values.native_recent_flows, undefined);
+	assert.strictEqual(writes[0].values.native_worker_cpus, '');
+	assert.strictEqual(writes[0].values.flow_limit, '32768');
+	assert(notes[0].text.includes('FPE is stopped'), 'Stopped-service save must report honest stopped status');
+
+	// Verify rollback keeps stage open and emits error notification
+	writes.length = 0; notes.length = 0; running = true; failNext = true;
+	const root2 = view.render(settingsData());
+	root2.querySelector('[data-fpe-preset="compact"]').click();
+	const stage2 = root2.querySelector('.fpe-preset-stage');
+	const cb2 = stage2.querySelector('input');
+	cb2.checked = true;
+	cb2.dispatchEvent({ type: 'change' });
+	stage2.querySelectorAll('button').find(b => b.textContent === 'Apply staged profile').click();
+	await new Promise(r => setImmediate(r));
+	assert.strictEqual(writes.length, 1);
+	assert.strictEqual(notes[0].kind, 'error');
+	assert(!stage2.hidden, 'Failed/rolled-back preset apply must keep stage open');
 }
 
 main().catch(err => {

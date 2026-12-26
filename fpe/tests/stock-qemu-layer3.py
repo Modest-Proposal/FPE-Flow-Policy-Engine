@@ -76,6 +76,13 @@ STATIC_EARLY_POLICY = {
                 {"path": "/other_port", "op": "eq", "value": 49002},
             ],
         },
+        {
+            "name": "Stock DPI DNS",
+            "priority": 30,
+            "dscp": 32,
+            "match": "all",
+            "when": [{"path": "/app_name", "op": "eq", "value": "DNS"}],
+        },
     ],
 }
 
@@ -85,6 +92,7 @@ GUEST_WIRE_CHECK = r'''import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -150,7 +158,10 @@ else:
 """
 
 def run(*cmd, check=True):
-    return subprocess.run(cmd, check=check, capture_output=True, text=True)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"Command failed (rc={res.returncode}): {cmd}\nstdout: {res.stdout}\nstderr: {res.stderr}")
+    return res
 
 def ns_cmd(name, *cmd):
     return ("ip", "netns", "exec", name) + cmd
@@ -267,6 +278,82 @@ def main():
         check_packet("stock-v6-lan-up", edge, cli, srv, "wan0", "2001:db8:1::2", "2001:db8:2::2", 49001, 49002, "eth0", 26, 3)
         check_packet("stock-v6-wan-rep", edge, srv, cli, "lan0", "2001:db8:2::2", "2001:db8:1::2", 49002, 49001, "eth0", 8, 1)
         check_packet("stock-v6-neg", edge, cli, srv, "wan0", "2001:db8:1::2", "2001:db8:2::2", 49011, 49002, "eth0", 8, 1)
+
+        # Enable netfilter conntrack now (after the untracked Packet #1 reply checks) so userspace
+        # nf_conntrack_netlink lookup sees the real DNS flow and installs bidirectional TC decisions.
+        nft_res = subprocess.run(
+            ns_cmd(edge, "nft", "-f", "-"),
+            input="table inet fpe_ct {\n  chain forwarding {\n    type filter hook forward priority 0; policy accept;\n    ct state new,established,related accept\n  }\n}\n",
+            check=False, capture_output=True, text=True,
+        )
+        if nft_res.returncode != 0:
+            raise RuntimeError(f"nft failed (rc={nft_res.returncode}): stdout={nft_res.stdout!r} stderr={nft_res.stderr!r}")
+
+        # Real userspace-DPI flow proof via nf_conntrack_netlink + libnDPI DNS classification -> TC decisions marking.
+        daemon.send_signal(signal.SIGUSR1)
+        time.sleep(0.3)
+        st_before = json.loads(status_path.read_text())
+        before_installs = st_before.get("installs", 0)
+        dns_query = (
+            struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+            + b"\x07example\x03com\x00"
+            + struct.pack("!HH", 1, 1)
+        )
+        dns_reply = (
+            struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0)
+            + b"\x07example\x03com\x00"
+            + struct.pack("!HH", 1, 1)
+            + b"\xc0\x0c"
+            + struct.pack("!HHIH", 1, 1, 60, 4)
+            + socket.inet_aton("93.184.216.34")
+        )
+        dns_exchange = r"""
+import socket, sys
+src, dst, sport, dport, qhex, rhex = sys.argv[1:]
+mode = "cli" if sport == "49053" else "srv"
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.settimeout(4)
+    if mode == "srv":
+        s.bind((src, int(sport)))
+        print("ready", flush=True)
+        data, peer = s.recvfrom(512)
+        s.sendto(bytes.fromhex(rhex), peer)
+    else:
+        s.bind((src, int(sport)))
+        s.sendto(bytes.fromhex(qhex), (dst, int(dport)))
+        data, _ = s.recvfrom(512)
+        assert data[:2] == b"\x12\x34", data.hex()
+print("dns_ok")
+"""
+        with subprocess.Popen(
+            ns_cmd(srv, sys.executable, "-c", dns_exchange, "198.18.0.2", "192.0.2.2", "53", "49053", dns_query.hex(), dns_reply.hex()),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as ds:
+            ready = ds.stdout.readline().strip()
+            if ready != "ready":
+                raise RuntimeError(f"dpi-dns server failed to start: {ds.stderr.read()}")
+            run(*ns_cmd(cli, sys.executable, "-c", dns_exchange, "192.0.2.2", "198.18.0.2", "49053", "53", dns_query.hex(), dns_reply.hex()))
+            out, err = ds.communicate(timeout=6)
+            if ds.returncode != 0:
+                raise RuntimeError(f"dpi-dns server failed ({ds.returncode}): {out} {err}")
+
+        dpi_deadline = time.monotonic() + 8
+        st_dpi = st_before
+        while time.monotonic() < dpi_deadline:
+            daemon.send_signal(signal.SIGUSR1)
+            time.sleep(0.3)
+            st_dpi = json.loads(status_path.read_text())
+            if st_dpi.get("installs", 0) > before_installs:
+                break
+        if st_dpi.get("conntrack_errors", 0) != 0:
+            raise AssertionError(f"dpi-dns: nonzero conntrack_errors: {st_dpi}")
+        if st_dpi.get("installs", 0) <= before_installs:
+            raise AssertionError(f"dpi-dns: expected installs > {before_installs}, got {st_dpi}")
+        print(f"CT_OK installs={st_dpi['installs']} (before={before_installs}) conntrack_errors=0 active={st_dpi.get('active')}")
+
+        # DSCP 32 (CS4) maps to CAKE diffserv8 tin 6 (Minimum Latency / T6).
+        check_packet("dpi-dns-up", edge, cli, srv, "wan0", "192.0.2.2", "198.18.0.2", 49053, 53, "eth0", 32, 6)
+        check_packet("dpi-dns-down", edge, srv, cli, "lan0", "198.18.0.2", "192.0.2.2", 53, 49053, "eth0", 32, 6)
     finally:
         if daemon is not None and daemon.poll() is None:
             daemon.terminate()
@@ -645,6 +732,8 @@ def main() -> int:
             "python3-light kmod-sched-cake kmod-veth ip-full tc-full",
             timeout=120,
         )
+        guest.run("apk info -e kmod-nf-conntrack-netlink")
+        print("[guest] Verified kmod-nf-conntrack-netlink installed automatically via fpe APK dependency", flush=True)
 
         # Base UCI configuration for stock standard mode on eth0 (LAN) / eth1 (WAN).
         for cmd in (
@@ -690,7 +779,8 @@ def main() -> int:
         assert tc1.get("early_rules") == 0, st1
         assert rt1.get("conntrack_effective_mode") == "standard", st1
         assert_capability_fields(rt1, "case 1")
-        print("[case 1] PASS (stock, early_reason=disabled, early_rules=0, attached=2/2)", flush=True)
+        guest.run("lsmod | grep -q '^nf_conntrack_netlink '")
+        print("[case 1] PASS (stock, early_reason=disabled, early_rules=0, attached=2/2, nf_conntrack_netlink loaded)", flush=True)
 
         # Case 2: Stock fpe-mark.bpf.o with eligible static/header IPv4 + IPv6 Mark rules + wire proof.
         print("[case 2] Reloading with static IPv4+IPv6 Mark rules ...", flush=True)
@@ -707,14 +797,15 @@ def main() -> int:
         assert tc2.get("early_rules") == 2, st2
         print("[case 2] Service loaded fpe-mark.bpf.o on non-BTF kernel (early_rules=2, attached=2/2)", flush=True)
 
-        print("[case 2] Running disposable-namespace Packet #1 wire proof (6 checks) ...", flush=True)
+        print("[case 2] Running disposable-namespace Packet #1 + real userspace-DPI DNS wire proof (8 checks) ...", flush=True)
         _, wire_out = guest.run("python3 /tmp/fpe-in/wire_check.py", timeout=90)
         wire_lines = [line for line in wire_out.splitlines() if line.startswith("WIRE_OK ")]
-        if len(wire_lines) != 6:
-            raise AssertionError(f"Expected 6 WIRE_OK lines, got {len(wire_lines)}:\n{wire_out}")
-        for line in wire_lines:
+        ct_lines = [line for line in wire_out.splitlines() if line.startswith("CT_OK ")]
+        if len(wire_lines) != 8 or len(ct_lines) != 1:
+            raise AssertionError(f"Expected 8 WIRE_OK and 1 CT_OK line, got {len(wire_lines)}/{len(ct_lines)}:\n{wire_out}")
+        for line in ct_lines + wire_lines:
             print(f"  {line}", flush=True)
-        print("[case 2] PASS (6/6 Packet #1 wire checks passed)", flush=True)
+        print("[case 2] PASS (6/6 Packet #1 static-early + 2/2 real userspace-DPI DNS wire checks passed)", flush=True)
 
         # Case 3: Opt-in early_marking='1' on stock non-BTF kernel.
         print("[case 3] Enabling early_marking='1' and reloading ...", flush=True)
@@ -783,9 +874,20 @@ def main() -> int:
             or m_tc.get("early_rules") != 2
         ):
             raise AssertionError(f"case 4 metrics tc_bpf mismatch: {m_tc}")
-        print("[case 4] PASS (fpe-rpc.uc settings and metrics match stock capability and marking state)", flush=True)
+        # Verify rpcd/luci.fpe FD-flock contention returns valid JSON with exit 0.
+        _, flock_out = guest.run(
+            "mkdir -p /var/lock; "
+            "(flock -n 9 || exit 1; sleep 2) 9>>/var/lock/fpe-luci.lock & "
+            "hp=$!; sleep 0.3; "
+            "out=$(printf '{}' | /usr/libexec/rpcd/luci.fpe call save_settings); rc=$?; "
+            "wait $hp || true; "
+            "echo \"RC:$rc\"; echo \"OUT:$out\""
+        )
+        if "RC:0" not in flock_out or "Another FPE operation is in progress" not in flock_out:
+            raise AssertionError(f"case 4 rpcd flock contention failed:\n{flock_out}")
+        print("[case 4] PASS (fpe-rpc.uc settings/metrics and rpcd FD-flock contention JSON verified)", flush=True)
 
-        print("\nSUMMARY: ALL PASSED (kernel assertions, Cases 1-4, 6/6 Packet #1 wire checks)")
+        print("\nSUMMARY: ALL PASSED (kernel assertions, kmod-nf-conntrack-netlink auto-dep, Cases 1-4, 6/6 static-early + 2/2 DPI DNS wire checks)")
         return 0
     finally:
         if guest is not None:

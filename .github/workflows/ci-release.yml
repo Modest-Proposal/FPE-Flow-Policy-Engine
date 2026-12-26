@@ -74,10 +74,10 @@ jobs:
               fpe/luci/*|fpe/openwrt/feed/index.html|fpe/tests/luci-*|fpe/tests/fpe-web-shim.cjs|fpe/tests/ruleaudit.cjs|fpe/tests/rule-priorities-unit.cjs|fpe/tests/evidence-module.cjs|fpe/tests/ordered-preview.cjs|fpe/tests/onboarding-and-l3-rpc.cjs|fpe/tests/native-recent-flows.cjs|fpe/tests/native-global-flows.cjs|fpe/tests/native-observed-dscp.cjs)
                 LUCI=true
                 ;;
-              fpe/web/*|fpe/dist/fpe-web.service)
+              fpe/web/*|fpe/dist/fpe-web.service|fpe/dist/50-fpe-web.rules)
                 WEB=true
                 ;;
-              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/policies/*|fpe/dist/build-linux.sh|fpe/dist/fped.service)
+              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/policies/*|fpe/dist/build-linux.sh|fpe/dist/fped.service|fpe/dist/fped.default|fpe/tests/fixtures/*|fpe/tests/native-replay.py|fpe/tests/stock-compatibility.py|fpe/tests/compiled_policy.c|fpe/tests/ipv6_options.c|fpe/tests/l3_marking.c|fpe/tests/retention.c|fpe/tests/mirror_scoping.c|fpe/tests/mirror_fallback*.c|analysis/release/sync-public.sh)
                 ENGINE=true
                 ;;
               .github/workflows/ci-release.yml)
@@ -131,8 +131,6 @@ jobs:
     container:
       image: debian:bookworm-slim
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install build dependencies (engine/all)
         if: ${{ needs.changes.outputs.engine == 'true' }}
         run: |
@@ -147,6 +145,11 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates dpkg-dev gawk git golang-go
+
+      - uses: actions/checkout@v4
+
+      - name: Trust workspace path for Git inside container
+        run: git config --global --add safe.directory "$PWD"
 
       - name: Cache pinned static libnDPI
         if: ${{ needs.changes.outputs.engine == 'true' }}
@@ -175,6 +178,36 @@ jobs:
           fi
           bash fpe/dist/build-linux.sh
 
+      - name: Verify clean public export & host CTest
+        if: ${{ github.event.repository.private && needs.changes.outputs.engine == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          EXPORT_DIR="$work/export"
+          BUILD_DIR="$work/build"
+          mkdir "$work/existing"
+          touch "$work/existing/sentinel"
+          ln -s "$work/existing" "$work/link"
+          for dest in "$work/existing" "$work/link"; do
+            if sh analysis/release/sync-public.sh HEAD --export-dir "$dest"; then
+              echo "Export unexpectedly accepted an existing destination"
+              exit 1
+            fi
+            test -f "$work/existing/sentinel"
+            test -L "$work/link"
+          done
+          sh analysis/release/sync-public.sh HEAD --export-dir "${EXPORT_DIR}"
+          cmake -S "${EXPORT_DIR}/fpe" -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFPE_NDPI_ROOT="${PWD}/.ndpi-cache" \
+            -DFPE_BUILD_BPF=ON \
+            -DFPE_BUILD_MARK_CT=ON \
+            -DFPE_NATIVE_PARALLEL=ON
+          cmake --build "${BUILD_DIR}" -j"$(nproc)"
+          ctest --test-dir "${BUILD_DIR}" --output-on-failure
+
       - name: Upload Linux aarch64 artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -190,8 +223,6 @@ jobs:
     container:
       image: debian:bookworm-slim
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install build dependencies (engine/all)
         if: ${{ needs.changes.outputs.engine == 'true' }}
         run: |
@@ -206,6 +237,11 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates dpkg-dev gawk git golang-go
+
+      - uses: actions/checkout@v4
+
+      - name: Trust workspace path for Git inside container
+        run: git config --global --add safe.directory "$PWD"
 
       - name: Cache pinned static libnDPI
         if: ${{ needs.changes.outputs.engine == 'true' }}

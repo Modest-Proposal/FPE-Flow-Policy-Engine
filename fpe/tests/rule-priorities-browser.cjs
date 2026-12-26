@@ -5,7 +5,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '../luci/root/www/luci-static/resources/fpe');
-const modules = Object.fromEntries(['policy', 'flowrules', 'ruleaudit', 'reorder', 'organizer', 'workspace']
+const modules = Object.fromEntries(['policy', 'cake', 'flowrules', 'ruleaudit', 'reorder', 'organizer', 'workspace']
     .map(name => [name, fs.readFileSync(path.join(root, name + '.js'), 'utf8')]));
 
 function mount(sources) {
@@ -45,12 +45,17 @@ function mount(sources) {
         persist();
     };
 
+    const cake = load('cake');
     const flowrules = load('flowrules', {policy: load('policy')});
     const preferences = {
         read: key => JSON.parse(sessionStorage.getItem('prefs-' + key) || '{}'),
         rememberSection: (_, __, element) => element,
         save(key, values) { sessionStorage.setItem('prefs-' + key, JSON.stringify({...this.read(key), ...values})); },
         defaults: () => E('div'),
+        getMode: () => 'advanced',
+        getTheme: () => 'light',
+        getLayout: () => 'modern',
+        applyUiState() {},
     };
     const provider = {
         fields: {app_name: 'Application'}, url: () => '#rules', liveUrl: () => '#live',
@@ -63,7 +68,7 @@ function mount(sources) {
             persist();
             return {applied: true};
         },
-        queryFlows: async () => ({
+        sampleReviewFlows: async () => ({
             flows: [{classification: 'detected', app_name: 'Video', last_seen: 1764800000000}],
             total: 1, agent_connected: true,
         }),
@@ -71,10 +76,12 @@ function mount(sources) {
         applicationSuggestions: async () => [],
         deviceChoices: async () => ({}),
     };
-    const components = {versions: () => E('span')};
+    const components = {versions: () => E('span'), icon: () => E('span')};
     const editor = load('workspace', {
-        L: {resource: () => '/fpe.css'}, components, provider, preferences, flowrules,
+        L: {resource: () => '/fpe.css', url: () => '#'}, components, provider, preferences, flowrules, cake,
         catalog: {entries: Array.from({length: 64}, (_, code) => ({code, label: 'DSCP ' + code})),
+            standardEntries: [{code: 0, label: 'CS0'}, {code: 8, label: 'CS1'}, {code: 26, label: 'AF31'}],
+            codeHint: e => e.label,
             reference: () => E('div')},
         organizer: load('organizer', {preferences}),
         reorder: load('reorder'),
@@ -105,10 +112,11 @@ async function verify() {
         await page.goto(url);
         await page.waitForSelector('html[data-ready=true]');
         const list = page.locator('ol.fpe-policy-list');
-        const order = async () => (await list.locator(':scope > li > div > strong').allTextContents())
-            .map(text => text.split(' · ')[0]);
+        const order = async () => (await list.locator(':scope > li').evaluateAll(items =>
+            items.map(li => (li.querySelector('.fpe-rule-title') || li.querySelector('strong'))?.textContent?.split(' · ')[0] || '')));
         const field = name => page.getByLabel('Priority for ' + name, {exact: true});
         const button = name => page.getByRole('button', {name, exact: true});
+        const pager = page.locator('.fpe-tools').filter({has: button('Previous')});
         const row = name => list.locator(':scope > li').filter({has: field(name)});
         const writes = () => page.evaluate(() => fixture.writes);
 
@@ -164,8 +172,10 @@ async function verify() {
 
         // Bottom boundary move places after last rule (+10) without changing other rules.
         await page.getByRole('button', {name: 'Reset rule filters', exact: true}).click();
-        await button('Next').click();
-        await row('Rule 11').locator('[draggable=true]').dragTo(row('Rule 12'), {targetPosition: {x: 15, y: 24}});
+        await pager.getByRole('button', {name: 'Next', exact: true}).click();
+        const last = row('Rule 12');
+        const lowerHalf = await last.evaluate(node => Math.floor(node.clientHeight * 0.75));
+        await row('Rule 11').locator('[draggable=true]').dragTo(last, {targetPosition: {x: 15, y: lowerHalf}});
         assert.equal(await field('Rule 11').inputValue(), '1210');
         assert.equal(await field('Rule 12').inputValue(), '1200');
         await page.getByText('Rule 11 · 1100 → 1210', {exact: true}).waitFor();

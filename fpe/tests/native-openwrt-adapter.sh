@@ -57,9 +57,9 @@ cfg_native_flow_query=1
 cfg_tc_upload=eth8
 cfg_tc_wan=eth7
 reload_service
-grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror --check-native$' "$trace"
+grep -q '^fped --native-capture eth8 --native-capture-side lan .* --native-flow-socket /var/run/fpe-native/flows.sock --native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror --native-conntrack-mode standard --check-native$' "$trace"
 sed -n '/^fped /{p;q;}' "$trace" | grep -q -- '--check-native$'
-grep -q "^command $work/fped --native-capture eth8 .*--native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror$" "$trace"
+grep -q "^command $work/fped --native-capture eth8 .*--native-recent-flows 256 --native-recent-ttl 300 --native-profile /etc/fpe/dpi.json --tc-dscp-mirror --native-conntrack-mode standard$" "$trace"
 grep -q '^no_new_privs 1$' "$trace"
 grep -q '^command .* --user fpe ' "$trace"
 grep -q 'FPE_STATUS_FILE=/var/run/fpe-native/enforcement.json' "$trace"
@@ -288,5 +288,32 @@ grep -q '^iface_trigger interface\.\*\.up wan /etc/init\.d/fpe reload$' "$trace"
 ! grep -q 'wan6' "$trace"
 ! grep -q 'guest' "$trace"
 unset -f ubus jsonfilter
+
+# Batch B (#332): check_runtime tc_download allowlist, missing '=' guard, boolean validation, and aligned load_profile defaults.
+: > "$trace"
+cfg_tc_upload=
+cfg_tc_wan=
+check_runtime tc_download=ifb-wan
+grep -q -- '--tc-download-interface ifb-wan .*--check-native$' "$trace"
+: > "$trace"
+if check_runtime 'tc_download=bad;dev'; then exit 1; fi
+! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+: > "$trace"
+if check_runtime wan; then exit 1; fi
+! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+for bad_bool in retention=2 native_flow_query=2 native_evidence=2; do
+    : > "$trace"
+    if check_runtime "$bad_bool"; then exit 1; fi
+    ! grep -Eq '^stop$|^open$|^command |^fped ' "$trace"
+done
+unset cfg_native_capture_side cfg_native_conntrack_mode cfg_native_flow_query
+: > "$trace"
+check_runtime
+grep -q -- '--native-capture-side lan .*--native-flow-socket /var/run/fpe-native/flows.sock .*--native-conntrack-mode standard .*--check-native$' "$trace"
+cfg_native_capture_side=lan
+cfg_native_conntrack_mode=
+cfg_native_flow_query=1
+cfg_tc_upload=eth8
+cfg_tc_wan=eth7
 
 echo 'Native-only launch, retired-mode rejection, capability gating, candidate preflight, conntrack/early_marking flags, retention_seconds, service_triggers and saved parallel settings passed.'

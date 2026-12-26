@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -56,5 +57,39 @@ func TestReadStatusDemandDrivenWithFakeProc(t *testing.T) {
 	got := r.ReadMetrics()
 	if got["available"] != true {
 		t.Fatalf("expected available=true for matching fped pid/ticks, got %+v", got)
+	}
+
+	// Non-detailed status with EPERM from kill (privilege-separated fpe-web -> fped) returns live status.
+	staleDetail := fmt.Sprintf(`{"status_protocol":2,"detailed_trigger":"sigusr1","pid":4242,"pid_start_ticks":987654,"updated":%d,"detailed":false,"active":5}`, now-10)
+	if err := os.WriteFile(path, []byte(staleDetail), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rEperm := Reader{
+		StatusPath: path,
+		ProcRoot:   proc,
+		signalFn:   func(int, syscall.Signal) error { return syscall.EPERM },
+	}
+	got = rEperm.ReadMetrics()
+	if got["available"] != true {
+		t.Fatalf("expected available=true on EPERM for live fped, got %+v", got)
+	}
+
+	// ESRCH means daemon exited and must return available=false.
+	rEsrch := Reader{
+		StatusPath: path,
+		ProcRoot:   proc,
+		signalFn:   func(int, syscall.Signal) error { return syscall.ESRCH },
+	}
+	got = rEsrch.ReadMetrics()
+	if got["available"] != false {
+		t.Fatalf("expected available=false on ESRCH, got %+v", got)
+	}
+
+	// Malformed /proc/<pid>/stat ending immediately after ')' must not panic.
+	if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), []byte("4242 (fped)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.procStartTicks(4242); ok {
+		t.Fatal("expected malformed stat to return ok=false")
 	}
 }

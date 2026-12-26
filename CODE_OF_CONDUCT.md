@@ -4,16 +4,16 @@ FPE is an open-source home-networking and Linux QoS project built to be welcomin
 
 ## Expected Behavior
 
-- Be constructive, specific, and respectful in Issues, Discussions, and Pull Requests.
-- Share actionable diagnostics (OpenWrt/Linux version, kernel version, package version, logs, or reproduction steps) when reporting bugs or hardware behavior.
+- Be constructive, specific, and respectful in Issues and Pull Requests.
 - Respect differing network topologies, router hardware, and companion QoS setups (`sqm-scripts`, `qosmate`, `qosify`, custom CAKE).
+- Protect your privacy and others' by redacting public IPs, credentials, and raw packet captures before posting.
 
 ## Unacceptable Behavior
 
-- Personal attacks, harassment, or trolling.
-- Drive-by complaints or off-topic meta-arguments that do not help diagnose a bug, improve documentation, or advance the software.
-- Posting private credentials, router secrets, or unsanitized personal traffic captures.
+- Personal attacks, harassment, discrimination, or trolling.
+- Sustained off-topic arguments that derail troubleshooting or documentation work.
+- Posting private credentials, router secrets, personal information, or unsanitized packet captures.
 
-## Moderation
+## Moderation & Private Reporting
 
-The project maintainer may close or remove off-topic, abusive, or non-constructive comments and issues to keep the repository helpful for users and contributors.
+To report conduct concerns privately without starting a public thread, submit a confidential report via the repository's [private reporting channel](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/security/advisories/new) (mark the title `[Moderation]` so the maintainer can review and respond privately). The maintainer may edit, close, or remove abusive, off-topic, or secret-containing posts to keep the repository safe and useful for everyone.
