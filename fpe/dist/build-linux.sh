@@ -30,9 +30,10 @@ OUT_DIR="${FPE_OUT_DIR:-${WORK_DIR}/out}"
 JOBS="${FPE_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 
 mkdir -p "${WORK_DIR}" "${OUT_DIR}"
+packages=()
 
 build_web_packages() {
-  echo "==> Testing and building standalone fpe-web (${WEB_VERSION}, ${ARCH}, rev ${SOURCE_REV})"
+  echo "==> Testing and building optional fpe-web-ui (${WEB_VERSION}, ${ARCH}, rev ${SOURCE_REV})"
   rm -rf "${WEB_STAGE_DIR}"
   install -d \
     "${WEB_STAGE_DIR}/usr/sbin" \
@@ -56,8 +57,10 @@ build_web_packages() {
   install -m 0644 "${REPO_ROOT}/LICENSE" "${WEB_STAGE_DIR}/usr/share/fpe-web/LICENSE"
   install -m 0644 "${REPO_ROOT}/THIRD-PARTY-NOTICES.md" "${WEB_STAGE_DIR}/usr/share/fpe-web/THIRD-PARTY-NOTICES.md"
 
-  local web_tar="fpe-web-${WEB_VERSION}-linux-${ARCH}.tar.gz"
+  # Only the package changes name. Keep the executable, unit and account stable.
+  local web_tar="fpe-web-ui-${WEB_VERSION}-linux-${ARCH}.tar.gz"
   tar --owner=0 --group=0 -C "${WEB_STAGE_DIR}" -czf "${OUT_DIR}/${web_tar}" .
+  packages+=("${web_tar}")
   echo "==> Created ${OUT_DIR}/${web_tar}"
 
   if command -v dpkg-deb >/dev/null 2>&1; then
@@ -68,16 +71,19 @@ build_web_packages() {
     cp -a "${WEB_STAGE_DIR}" "${deb_root}"
     install -d "${deb_root}/DEBIAN"
     cat > "${deb_root}/DEBIAN/control" << EOF
-Package: fpe-web
+Package: fpe-web-ui
 Version: ${web_deb_ver}
 Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
 Depends: fpe (>= 0.2.6)
+Provides: fpe-web (= ${web_deb_ver})
+Replaces: fpe-web
 Recommends: polkitd | policykit-1
 Maintainer: Modest-Proposal <363843560+Modest-Proposal@users.noreply.github.com>
-Description: Flow Policy Engine standalone web interface
- Standalone HTTP UI and RPC backend for Flow Policy Engine (fped).
+Description: Optional web interface for Flow Policy Engine
+ Provides the browser interface and local HTTP service for managing FPE.
+ The separate fpe package supplies the packet processing daemon (fped).
 EOF
     cat > "${deb_root}/DEBIAN/postinst" << 'EOF'
 #!/bin/sh
@@ -115,8 +121,9 @@ if [ "$1" = "purge" ]; then
 fi
 EOF
     chmod 0755 "${deb_root}/DEBIAN/postinst" "${deb_root}/DEBIAN/prerm" "${deb_root}/DEBIAN/postrm"
-    local web_deb="fpe-web-${web_deb_ver}-linux-${ARCH}.deb"
+    local web_deb="fpe-web-ui-${web_deb_ver}-linux-${ARCH}.deb"
     dpkg-deb --build --root-owner-group "${deb_root}" "${OUT_DIR}/${web_deb}"
+    packages+=("${web_deb}")
     echo "==> Created ${OUT_DIR}/${web_deb}"
   fi
 }
@@ -125,13 +132,8 @@ write_checksums() {
   local sum_file="$1"
   (
     cd "${OUT_DIR}"
-    shopt -s nullglob
-    local files=(fpe-*.tar.gz fpe-*.deb)
-    if [ "${#files[@]}" -eq 0 ]; then
-      echo "ERROR: no Linux release packages found in ${OUT_DIR}" >&2
-      exit 1
-    fi
-    sha256sum "${files[@]}" > "${sum_file}"
+    # A reused output directory may still contain the old fpe-web packages.
+    sha256sum "${packages[@]}" > "${sum_file}"
   )
   echo "==> Done:"
   cat "${OUT_DIR}/${sum_file}"
@@ -226,6 +228,7 @@ install -m 0644 "${NDPI_PREFIX}/share/fpe/ndpi-provenance.txt" "${STAGE_DIR}/usr
 # 5. Create portable engine release tarball
 TAR_NAME="fpe-${VERSION}-linux-${ARCH}.tar.gz"
 tar --owner=0 --group=0 -C "${STAGE_DIR}" -czf "${OUT_DIR}/${TAR_NAME}" .
+packages+=("${TAR_NAME}")
 echo "==> Created ${OUT_DIR}/${TAR_NAME}"
 
 # 6. Create Debian/Ubuntu engine .deb package if dpkg-deb is available
@@ -307,6 +310,7 @@ EOF
   chmod 0755 "${DEB_ROOT}/DEBIAN/postinst" "${DEB_ROOT}/DEBIAN/prerm" "${DEB_ROOT}/DEBIAN/postrm"
   DEB_NAME="fpe-${DEB_VER}-linux-${ARCH}.deb"
   dpkg-deb --build --root-owner-group "${DEB_ROOT}" "${OUT_DIR}/${DEB_NAME}"
+  packages+=("${DEB_NAME}")
   echo "==> Created ${OUT_DIR}/${DEB_NAME}"
 fi
 

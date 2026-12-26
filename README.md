@@ -129,7 +129,14 @@ To register the feed without installing yet, pass `--feed-only` (`... | sh -s --
 
 ### Standalone Linux (`aarch64` & `x86_64`)
 
-Download the `fpe` (and optional `fpe-web`) `.deb` or `.tar.gz` packages from the [Releases page](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases) and see the [`fped` CLI Manual](docs/fped-cli.md) for setup and `systemd` usage.
+Choose the `.deb` or `.tar.gz` files for your architecture from [Releases](https://github.com/Modest-Proposal/FPE-Flow-Policy-Engine/releases).
+
+| Download | Purpose |
+| --- | --- |
+| `fpe-<version>-linux-<arch>` | **Required engine.** Runs `fped` to classify traffic and mark packets. |
+| `fpe-web-ui-<version>-linux-<arch>` | **Optional web interface.** Requires the engine. Skip this download for a command-line installation. |
+
+Earlier releases label the optional download `fpe-web`. The [Linux setup guide](docs/fped-cli.md) covers installation and upgrades.
 
 ## Compatibility & Known Clashes
 

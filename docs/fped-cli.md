@@ -394,9 +394,22 @@ tc -s qdisc show
 
 ---
 
-## 9. Standalone Web UI (`fpe-web`)
+## 9. Optional Linux web interface (`fpe-web-ui`)
 
-Non-OpenWrt Linux packages include `fpe-web`, a standalone static Go binary (`CGO_ENABLED=0`) that serves the FPE Live Flows, Rules, Queue Statistics, and Settings views without LuCI, `ubus`, `rpcd`, or UCI.
+Install the `fpe` engine first. The separate `fpe-web-ui` package serves Live Flows, Rules, Queue Statistics and Settings without LuCI. Only the engine processes packets.
+
+Starting with 0.2.6, the package is called `fpe-web-ui`. The command, service, account and systemd overrides keep the name `fpe-web`. On Debian, install the new packages directly over the previous version. Removing the old web package first can disable the service.
+
+If an older installation placed a full unit at `/etc/systemd/system/fpe-web.service`, check `systemctl cat fpe-web` before restarting. That file overrides the packaged unit. Preserve local changes in a drop-in and verify the active unit uses `User=fpe-web`.
+
+Run these commands from a directory containing just the two matching Debian downloads.
+
+```sh
+sudo apt install ./fpe-[0-9]*-linux-*.deb ./fpe-web-ui-*-linux-*.deb
+sudo systemctl try-restart fpe-web.service
+```
+
+The second command refreshes an already running interface. To enable it for the first time, run `sudo systemctl enable --now fpe-web.service`.
 
 ### Running `fpe-web`
 
@@ -421,4 +434,4 @@ fpe-web \
   --policy /etc/fpe/policy.json
 ```
 
-A hardened `systemd` unit is installed at `/etc/systemd/system/fpe-web.service` running as `User=fpe` / `Group=fpe` with `NoNewPrivileges=yes`, paired with the non-setuid polkit rule `/usr/share/polkit-1/rules.d/50-fpe-web.rules` allowing only user `fpe` to run `restart` / `reload-or-restart` on `fped.service` (customize via `systemctl edit fpe-web`). On minimal systems without polkit, policy saves still succeed and report `saved: true`, `activated: false`, and `activation_error`.
+The packaged `fpe-web.service` runs as the separate `fpe-web` account with `NoNewPrivileges=yes`. Use `systemctl edit fpe-web` to customize it. The supplied polkit rule lets that account restart or reload-or-restart `fped.service`. If authorization fails after a policy save, the response reports `saved: true`, `activated: false` and `activation_error`.

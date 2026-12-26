@@ -6,7 +6,7 @@ All notable changes to Flow Policy Engine (`fpe` and `luci-app-fpe`) are documen
 
 - Restored the OpenWrt Settings response when reading the nDPI profile. The web interface can display packet inspection options and kernel capabilities again.
 - The stock OpenWrt test now reports a failed Settings or metrics request directly, before checking individual fields.
-- Install the matching engine and interface packages together. The Linux web interface remains optional.
+- The optional Linux interface package and downloads are now named `fpe-web-ui`. Install it alongside the `fpe` engine. Existing commands and systemd overrides still use `fpe-web`.
 
 ## [0.2.5] — 2026-12-25
 

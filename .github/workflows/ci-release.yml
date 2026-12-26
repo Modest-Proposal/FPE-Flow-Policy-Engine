@@ -77,7 +77,11 @@ jobs:
               fpe/web/*|fpe/dist/fpe-web.service|fpe/dist/50-fpe-web.rules)
                 WEB=true
                 ;;
-              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/policies/*|fpe/dist/build-linux.sh|fpe/dist/fped.service|fpe/dist/fped.default|fpe/tests/fixtures/*|fpe/tests/native-replay.py|fpe/tests/stock-compatibility.py|fpe/tests/compiled_policy.c|fpe/tests/ipv6_options.c|fpe/tests/l3_marking.c|fpe/tests/retention.c|fpe/tests/mirror_scoping.c|fpe/tests/mirror_fallback*.c|analysis/release/sync-public.sh)
+              fpe/dist/build-linux.sh)
+                ENGINE=true
+                WEB=true
+                ;;
+              fpe/src/*|fpe/bpf/*|fpe/CMakeLists.txt|fpe/openwrt/*|fpe/policies/*|fpe/dist/fped.service|fpe/dist/fped.default|fpe/tests/fixtures/*|fpe/tests/native-replay.py|fpe/tests/stock-compatibility.py|fpe/tests/compiled_policy.c|fpe/tests/ipv6_options.c|fpe/tests/l3_marking.c|fpe/tests/retention.c|fpe/tests/mirror_scoping.c|fpe/tests/mirror_fallback*.c|analysis/release/sync-public.sh)
                 ENGINE=true
                 ;;
               .github/workflows/ci-release.yml)
