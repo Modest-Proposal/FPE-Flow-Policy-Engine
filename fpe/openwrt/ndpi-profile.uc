@@ -187,7 +187,7 @@ export function nativeProfileReadback(path, supported) {
         readable, editable, revision: readable ? parsed.data : '',
         extra_count: extraCount,
         core,
-        advanced: { available: !!supported && readable, measured, options }
+        advanced: { available: !!supported && readable, measured: null, options }
     };
 };
 

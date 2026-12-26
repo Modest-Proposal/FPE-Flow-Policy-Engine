@@ -23,7 +23,7 @@ import (
 	"fpe-web/internal/server"
 )
 
-var version = "0.2.5"
+var version = "0.2.6"
 
 func defaultResourcesDir() string {
 	candidates := []string{

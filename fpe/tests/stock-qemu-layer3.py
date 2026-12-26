@@ -836,9 +836,12 @@ def main() -> int:
             m = re.search(r"__FPE_JSON_START__\s*(\{.*\})\s*__FPE_JSON_END__", raw, re.DOTALL)
             payload = m.group(1) if m else raw
             try:
-                return json.loads(payload)
+                result = json.loads(payload)
             except json.JSONDecodeError as exc:
                 raise AssertionError(f"{label} invalid JSON ({exc}): {raw!r}") from exc
+            if not isinstance(result, dict) or "error" in result:
+                raise AssertionError(f"{label} unexpected RPC response: {result!r}")
+            return result
 
         rpc_settings = read_rpc_json("/tmp/rpc-settings.json", "case 4 settings")
         rpc_metrics = read_rpc_json("/tmp/rpc-metrics.json", "case 4 metrics")

@@ -250,7 +250,7 @@ func dispatchFPE(ctx context.Context, method string, params map[string]any, cfg 
 	case "versions":
 		ver := cfg.Version
 		if ver == "" {
-			ver = "0.2.5"
+			ver = "0.2.6"
 		}
 		return map[string]any{
 			"versions": map[string]string{

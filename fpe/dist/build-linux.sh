@@ -73,7 +73,7 @@ Version: ${web_deb_ver}
 Section: net
 Priority: optional
 Architecture: ${DEB_ARCH}
-Depends: fpe (>= 0.2.5)
+Depends: fpe (>= 0.2.6)
 Recommends: polkitd | policykit-1
 Maintainer: Modest-Proposal <363843560+Modest-Proposal@users.noreply.github.com>
 Description: Flow Policy Engine standalone web interface
